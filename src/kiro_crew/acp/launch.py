@@ -47,12 +47,21 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
-from kiro_crew import acp_tool_gate, platform_compat
+from kiro_crew import acp_tool_gate, agent_scratch_trees, platform_compat
+from kiro_crew.acp.launch_child_stop import (  # noqa: F401 - _stop_child: tests reach it here
+    _leave_a_refused_scratch_cwd,
+    _stop_a_child_that_mounted_a_refused_tree,
+    _stop_child,
+)
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
+from kiro_crew.constants import (
+    KIROCREW_SPAWN_INSTANCE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
 from kiro_crew.env import (
     _validated_bin_dir,
     append_mcp_path_dirs,
@@ -1279,6 +1288,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     scratch_hop = (
         host._to_thread_guarding_sandbox if request.guard_scratch_hops else asyncio.to_thread
     )
+    # A respawn: a process of this host already ran, with its windows mounted. Read
+    # off its own record, not ``_scratch_dir``: a start whose allocation failed ran
+    # with no directory of its own and is still the process this one replaces.
+    respawn = bool(getattr(host, "_launched_before", False))
     if host._shared_scratch is None and host._scratch_dir is not None:
         # A respawn: the directory the previous process exposed IS this
         # session's tree -- the children it spawned mounted it, and the work it
@@ -1309,6 +1322,24 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         host._shared_scratch = await scratch_hop(
             tools.agent_scratch.shared_scratch_window, host._shared_scratch
         )
+    settled = True
+    if host._shared_scratch is not None:
+        settled = await agent_scratch_trees.resolve_open_ownership(host._shared_scratch)
+    if host._shared_scratch is not None and (
+        not settled
+        or await scratch_hop(agent_scratch_trees.refused_across_trees, host._shared_scratch)
+    ):
+        # A directory refused across session trees is never remounted, a respawn
+        # of a process that already ran in it included: this one starts in the
+        # fresh directory allocated above.
+        tools.logger.warning(
+            "agent-scratch: %r is quarantined; spawning in a fresh directory",
+            host._shared_scratch.name,
+        )
+        refused = host._shared_scratch
+        host._shared_scratch = None
+        if respawn:
+            await _leave_a_refused_scratch_cwd(host, request, refused, scratch_hop, tools.logger)
     if host._shared_scratch is not None:
         scratch_window = (*scratch_window, str(host._shared_scratch))
     scratch_window = (*scratch_window, *request.extra_private_dirs)
@@ -1553,9 +1584,19 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         await host._discard_bound_workspace()
         host._discard_sandbox_cleanup()
         raise
+    await _stop_a_child_that_mounted_a_refused_tree(
+        host,
+        request,
+        process,
+        respawn,
+        scratch_hop,
+        tools.logger,
+        env.get(KIROCREW_SPAWN_INSTANCE_ENV, ""),
+    )
     # The live-agent confinement check trusts a namespace launcher only from this
     # record: the launcher stays in the host namespaces by design, so its command
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)

@@ -49,6 +49,7 @@ from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
 
 from .model import (
     FAILED,
+    KIND_SUBAGENT,
     QUEUED,
     RETRY_WAIT,
     RUNNING,
@@ -1494,6 +1495,36 @@ def shared_retry_at(scope: str) -> float | None:
         return None
     sched = coordinator.schedule(scope)
     return None if sched is None else float(sched.retry_at)
+
+
+def recorded_session_key(task_id: str) -> str | None:
+    """The session key the registered coordinator's store accepted *task_id* under.
+
+    For a subagent run that is the key of the session that spawned it, and the
+    store keeps the row after the run's folder is pruned. None when no coordinator
+    or store is registered, no row exists (an incognito run keeps none), or the
+    read fails. Blocking.
+    """
+    coordinator = current_coordinator()
+    store = None if coordinator is None else coordinator._store
+    if store is None:
+        return None
+    try:
+        record = store.get(task_id)
+    except Exception:  # noqa: BLE001 - an unreadable row places nothing
+        logger.debug("taskq: could not read task %s's session key", task_id, exc_info=True)
+        return None
+    return (
+        (record.session_key or None)
+        if record is not None and record.kind == KIND_SUBAGENT
+        else None
+    )
+
+
+def task_store_open() -> bool:
+    """Whether a registered coordinator holds a task store :func:`recorded_session_key` reads."""
+    coordinator = current_coordinator()
+    return coordinator is not None and coordinator._store is not None
 
 
 def coordinator_from_config(
