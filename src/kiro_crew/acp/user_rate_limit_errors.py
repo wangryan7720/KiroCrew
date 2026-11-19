@@ -36,3 +36,18 @@ USER_RATE_LIMIT_TEXT = (
 def is_user_rate_limit(text: str) -> bool:
     """Whether *text* (the frame's ``data`` and ``message``) names the per-user rate limit."""
     return bool(_RE_USER_RATE_LIMIT.search(text))
+
+
+def note_user_rate_limit(throttle: bool, text: str) -> bool:
+    """Whether a frame with this *throttle* verdict and *text* is the per-user limit.
+
+    Each one that is goes to the process's request limit gate
+    (``acp.request_limit_gate``), which slows every Kiro session in the process at
+    once instead of letting each session retry into the same limit.
+    """
+    hit = bool(throttle) and is_user_rate_limit(text)
+    if hit:
+        from kiro_crew.acp.request_limit_gate import note_throttle
+
+        note_throttle()
+    return hit
