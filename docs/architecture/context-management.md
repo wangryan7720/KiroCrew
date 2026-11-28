@@ -514,9 +514,10 @@ The mechanism, when on:
   `_fire_dm_nudge` hands it to the dispatcher's `handle_message` as
   `skill_trigger_text`, which the channel pipeline (`ChannelTurns.answer`,
   `ChannelTurn.skill_trigger_text`) passes to the build.
-  A single-agent cron turn reads the job's prompt, not the `[User has seen and
-  acknowledged ALL of the following ...]` list it appends for a job with
-  acknowledged items (`slack/gateway_runtime/cron_turn.py`).
+  A cron agent turn, a single agent's or each `agent_sequence` step's, reads the
+  job's prompt, not the `[User has seen and acknowledged ALL of the following ...]`
+  list `_cron_turn_message` appends for a job with acknowledged items
+  (`slack/gateway_runtime/cron_dispatch.py`).
 - `skill_runtime/delivery.py` → `split_triggered` decides delivery. **A matched
   skill's full body lands in the prompt as `[Skill: name]` the first time it
   matches in a provider session**; a later match of the same unconfined skill in
