@@ -396,6 +396,10 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_crew_log_child_closers_owed,
+    _reset_crew_log_session_key_probe,
+)
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_crew_mode_conductor,
 )
