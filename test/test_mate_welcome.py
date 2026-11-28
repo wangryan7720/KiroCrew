@@ -299,7 +299,13 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": False},
+                {
+                    "_synthetic_payload": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                },
             )
         ]
         # The kickoff is never written to the transcript: the only row is the
@@ -326,7 +332,13 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": False},
+                {
+                    "_synthetic_payload": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                },
             )
         ]
         assert "Review my PRs" in kickoff
