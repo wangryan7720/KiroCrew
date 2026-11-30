@@ -330,8 +330,17 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
     if deadline is None:  # pragma: no cover - callers route inline first
         raise RuntimeError("resolver child requested outside a bounded call")
     timeout = max(0.0, deadline - time.monotonic())
+    # Imported here: a name bound at module level would be one more the ``paths``
+    # facade has to serve.
+    from kiro_crew.subprocess_pool import SubprocessPoolLastChildHeld
+
     try:
         answer = path_resolve_executor().call_op(op, payload, timeout)
+    except SubprocessPoolLastChildHeld:
+        # The pool kept its last child back and touched none: a refusal, not a fault.
+        # Counting it toward the fault streak would end in the in-process fallback,
+        # which keeping that child exists to prevent.
+        raise
     except SubprocessPoolUnavailable as exc:
         with _path_resolve_lock:
             _child_fault_streak += 1
@@ -504,7 +513,8 @@ class StallCause:
     #: gone), which charges the same (``_child_blocked_in_filesystem``).
     FILESYSTEM_STALL = "filesystem-stall"
     #: The pool could not serve the request (``SubprocessPoolUnavailable``): the child died,
-    #: faulted or answered out of frame, or no live child was left to lease.
+    #: faulted or answered out of frame, no live child was left to lease, or the pool kept
+    #: its last child back (``SubprocessPoolLastChildHeld``).
     CHILD_FAULT = "child-fault"
     #: The child answered a different number of anchors than it was sent.
     ANSWER_MISMATCH = "answer-mismatch"
@@ -1024,6 +1034,10 @@ def _run_resolution_bounded(
             raise PathResolutionStalled(expanded, prefix, cause=StallCause.UNDER_LOAD) from None
         logger.debug("sensitive-path resolution timed out blocked in the filesystem")
         _mark_stalled(prefix, budget)
+        # Evidence for the pool's last-child reserve; a test stub pool has no hook.
+        note = getattr(path_resolve_executor(), "note_filesystem_stall", None)
+        if note is not None:
+            note()
         raise PathResolutionStalled(
             expanded,
             prefix,
