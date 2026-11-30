@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -111,7 +113,8 @@ async def _task_result_slot(request: web.Request, state: DashboardState, task_id
     """The chat slot continuing one completion of *task_id*, and whether it is new.
 
     A run attempt in one state (the run's start time and status) opens one slot per
-    *branch*, ``plan`` or ``review``. While that slot is open every call returns it
+    *branch*: ``review``, or ``plan:`` and a digest of the plan summary, so an edited
+    plan opens a slot of its own. While that slot is open every call returns it
     with ``False``, so a repeated click lands on the conversation already working in
     the run's directory instead of starting a second agent there. A retry's or a
     resume's new start time opens a new slot, as does the run reaching its outcome
@@ -958,17 +961,30 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # Handle planned runs — send to chat for optimization
     if run.status == "planned":
         summary = state.task_runner.plan_to_chat_context(task_id)
-        slot, fresh = await _task_result_slot(request, state, task_id, "plan")
+        # Editing the plan's steps leaves the run's start time and status unchanged,
+        # so the plan chat is keyed on the summary it sends: an edited plan opens a
+        # new chat with the current plan, and an unchanged one returns the open chat.
+        plan_digest = hashlib.sha256(summary.encode("utf-8", "replace")).hexdigest()[:16]
+        slot, fresh = await _task_result_slot(request, state, task_id, f"plan:{plan_digest}")
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"
-        slot.append("user", summary, "msg msg-u")
+        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
         # The summary is composed by the task runner, not typed by anyone, so the
-        # session ledger records the gateway as the actor rather than the user.
+        # session ledger records the gateway as the actor rather than the user, and
+        # it goes out as context, so a picture it names stays a path. The row keeps
+        # the mark, so a regenerate re-runs it as context too.
         task = asyncio.create_task(
-            _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+            _run_chat(
+                state,
+                slot,
+                summary,
+                _directive_user_origin=False,
+                _turn_actor="gateway",
+                _text_injected=True,
+            )
         )
         slot.task = task
         state._background_tasks.add(task)
@@ -1038,14 +1054,22 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # The open review tab already holds this summary and its turn.
         return web.json_response({"ok": True, "slot": slot.key})
     slot.title = f"Review: {spec_name}"
-    slot.append("user", summary, "msg msg-u")
+    slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
 
     # Auto-trigger LLM response so user doesn't have to send a message
     from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
-    # Runner-composed text, so the ledger records the gateway rather than a user.
+    # Runner-composed text, so the ledger records the gateway rather than a user,
+    # and it goes out as context, as the plan summary does.
     task = asyncio.create_task(
-        _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+        _run_chat(
+            state,
+            slot,
+            summary,
+            _directive_user_origin=False,
+            _turn_actor="gateway",
+            _text_injected=True,
+        )
     )
     slot.task = task
     state._background_tasks.add(task)
