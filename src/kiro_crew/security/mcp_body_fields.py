@@ -8,9 +8,12 @@ names the fields that are a message or document BODY. The gate judges them with
 the same scan as a Kiro Crew document body (``MCP_DOCUMENT_BODY_FIELDS``):
 ``_first_tool_input_denial(..., command_rules=False)``, the size ceiling and the
 path tier only, with the 256 KiB source-body ceiling
-(``MAX_SCANNABLE_SOURCE_BODY_CHARS``) in place of 20 KiB. A credential or a link
-that carries data out is logged as a warning (:func:`warn_body_field_matches`),
-never refused. A body field never reaches the shell matcher or the deny-rule list.
+(``MAX_SCANNABLE_SOURCE_BODY_CHARS``) in place of 20 KiB. A hard credential (a
+provider token, an AWS secret, a private key; :func:`body_field_match_refusal`),
+in the text or in a link, refuses a body over 20 KiB, which the size ceiling
+refused before it was a row. Every other match,
+and any match in a shorter body, is logged as a warning. A body field never
+reaches the shell matcher or the deny-rule list.
 Every other argument of the call keeps the full scan. Design: https://github.com/kirodotdev/KiroCrew/issues/8053.
 
 A row is ``(server, tool, field)``. It counts only when the gate's cached, trusted
@@ -41,16 +44,32 @@ import logging
 import string
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, unquote_plus
 
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 from kiro_crew.mcp_gateway.tool_surface import admits_name
 from kiro_crew.platform.tool_paths import strip_server_qualifier
-from kiro_crew.security.exfil import scan_exfiltration_urls
-from kiro_crew.security.redaction import redact_credentials
+from kiro_crew.security.exfil import _URL_SCAN_RE, scan_exfiltration_urls
+from kiro_crew.security.exfil_url_rules import _MAX_URL_DECODE_PASSES
+from kiro_crew.security.redaction import (
+    redact_credentials,
+    redact_credentials_with_records,
+)
+from kiro_crew.security.redaction_entropy import _looks_like_secret_key
+from kiro_crew.security.redaction_structured import armour, compat, known_key
+from kiro_crew.security.redaction_structured.charsets import B64STD_SET
+from kiro_crew.security.redaction_structured.checks import (
+    BODY_PLACEHOLDER_PARTS,
+    EXAMPLE_WORDS,
+    is_placeholder,
+    is_placeholder_body,
+)
+from kiro_crew.security.redaction_structured.table import TABLE
 
 logger = logging.getLogger(__name__)
 
@@ -329,31 +348,488 @@ def body_field_keys(tool_name: str | None, mcp_server_name: str | None) -> froze
     return frozenset(r.field for r in rows if r.server == mcp_server_name and r.tool in names)
 
 
-def warn_body_field_matches(bodies: Mapping[str, str], server: str, tool: str) -> None:
-    """Log one warning per listed body field that a credential or exfiltration check matches.
+#: Rule ids of the credential check (:class:`CredentialMatch` ``rule``, the names
+#: ``redaction_structured.compat`` gives the rule table's rows) whose detector shape tells a
+#: token from ordinary mail text: an alphanumeric-only body of a fixed minimum
+#: length (GitHub, npm, DigitalOcean), a labelled AWS secret, and a whole private
+#: key block (see :func:`_record_is_hard`). The generic kinds are left out (a JWT,
+#: a generic ``credential_pattern``, an encoded
+#: blob, a ``?token=`` value, URL userinfo, an AWS key id), and so is every
+#: provider rule whose body also takes ``-`` or ``.`` so that a hyphenated word or
+#: an AWS ARN matches it, or that names a key which is not a live secret:
+#: ``telegram_bot_token``, ``pypi_token``, ``sendgrid_key``, ``stripe_key``,
+#: ``slack_token``, ``discord_bot_token``, ``gitlab_token``, ``openai_key``,
+#: ``anthropic_key``, ``google_oauth_secret`` and the labelled
+#: ``aws_session_token`` (``SessionToken: expired`` matches it).
+_HARD_CREDENTIAL_RULES = frozenset(
+    {
+        "aws_secret_access_key",
+        "private_key",
+        "github_token",
+        "npm_token",
+        "digitalocean_token",
+    }
+)
+#: The rule table's row that reads an unlabelled 40-character run beside an AWS
+#: key ID. Its match inside a decoded link is not hard.
+_PAIRED_AWS_ROW = "aws.secret_access_key"
+#: The rule table's private-key armour rows by the id of their block with no END
+#: line (``unterminated_id``), which the credential check names
+#: ``credential_pattern``, to the rule name of the whole block (``private_key``).
+_UNTERMINATED_KEY_ROWS = {row.unterminated_id: compat.old_rule(row.id) for row in TABLE.armour}
+#: The BEGIN lead every armour row's header starts with.
+_ARMOUR_BEGINS = frozenset(row.begin for row in TABLE.armour)
+
+
+def _has_credential(text: str) -> bool:
+    """Whether the credential check finds a credential in *text*.
+
+    The check is the rule table, which masks only a value that grants access, so
+    an inline image, a document link, an SRI digest or an ARN is not a hit.
+    """
+    return redact_credentials(text)[0] != text
+
+
+def _link_decodings(text: str) -> Iterator[str]:
+    """Each percent-decoded form of every link in *text*, up to the exfiltration
+    check's decode budget, so a token written as ``ghp%5F...`` is read as written.
+    Each pass also yields the form-decoded form (``+`` read as a space, as
+    ``urlencode`` writes it) when it differs; the percent-only form stays, so a
+    literal ``+`` in a token still matches."""
+    for m in _URL_SCAN_RE.finditer(text):
+        url = m.group(0)
+        for _ in range(_MAX_URL_DECODE_PASSES):
+            plus = unquote_plus(url)
+            decoded = unquote(url)
+            if plus != decoded:
+                yield plus
+            if decoded == url:
+                break
+            url = decoded
+            yield url
+
+
+#: The characters of a PEM body line (base64).
+_PEM_BODY_CHARS = frozenset(string.ascii_letters + string.digits + "+/=")
+#: The shortest line counted as key material. A PEM body line is 64 characters
+#: (the last may be shorter); a single word after a header in prose is not one.
+#: shortcut: a key cut to one short last line passes, revisit if one is reported.
+_PEM_MIN_LINE = 20
+#: How much of a key body is joined before it is judged; a key's first lines decide.
+_PEM_BODY_JUDGED = 4096
+#: How much text from a key body's start is read: room for the judged body, its
+#: line breaks and armour header lines, so a text of many headers costs a bounded
+#: read per header.
+_KEY_READ = 2 * _PEM_BODY_JUDGED
+#: The armour header lines skipped before a key's base64 lines, compared
+#: case-insensitively: an encrypted PEM key's and an OpenPGP block's (RFC 4880 6.2).
+_ARMOUR_HEADERS = (
+    "proc-type:",
+    "dek-info:",
+    "version:",
+    "comment:",
+    "hash:",
+    "charset:",
+    "messageid:",
+)
+#: The HTML tags a mail body writes a line break with, opening or closing.
+_LINE_BREAK_TAGS = frozenset({"br", "p", "div"})
+
+
+def _credential_matches(text: str, in_link: bool = False) -> Iterator[tuple[str, str, bool]]:
+    """``(rule, value, starts_word)`` of every credential-check match in *text*, in
+    text order. *starts_word* is whether the match is not right after a letter, a
+    digit, ``_`` or ``-`` (:func:`_starts_a_word`). Each match is found from the end
+    of the one before, so the walk is linear in *text*.
+
+    The labelled AWS row and the key-ID pairing row share the rule name
+    ``aws_secret_access_key``. When *text* is a decoded link (*in_link*), a match
+    the pairing row read is yielded as that row's id (:data:`_PAIRED_AWS_ROW`),
+    which is not a hard kind, so a 40-character run of a percent-split session
+    token beside an ``ASIA`` key ID in a presigned link is not refused.
+
+    A key block with no END line within the armour row's bound (a PGP export longer
+    than that, a key cut short) is a ``credential_pattern`` match that starts after
+    its header; it is yielded as the whole block's rule (:data:`_UNTERMINATED_KEY_ROWS`),
+    so its value is judged as a key body."""
+    records = redact_credentials_with_records(text)[2]
+    rows: dict[int, str] | None = None
+    armoured = any(b in text for b in _ARMOUR_BEGINS)
+    cursor = 0
+    for rec in records:
+        at = text.find(rec.value, cursor) if rec.value else -1
+        if at != -1:
+            cursor = at + len(rec.value)
+        rule = rec.rule
+        if (in_link and rule == "aws_secret_access_key") or (
+            rule == "credential_pattern" and armoured
+        ):
+            if rows is None:
+                rows = {h.start: h.rule_id for h in compat.secret_hits(text)}
+            row = rows.get(at, "")
+            if in_link and row == _PAIRED_AWS_ROW:
+                rule = _PAIRED_AWS_ROW
+            elif rule == "credential_pattern":
+                rule = _UNTERMINATED_KEY_ROWS.get(row, rule)
+        yield rule, rec.value, at <= 0 or _starts_a_word(text[max(at - 2, 0) : at])
+
+
+def _is_whole_key_block(rule: str, value: str) -> bool:
+    """Whether a credential-check match holds key material: some header in it is
+    followed, on its own line and the next ones past any armour header lines
+    (:data:`_ARMOUR_HEADERS`), by PEM base64 lines that together are at least
+    :data:`_PEM_MIN_LINE` long and :func:`_looks_random`. The lines are joined
+    before they are judged, so a key wrapped at any width counts. JSON-escaped
+    line breaks (``\\n``) count as line breaks, and so does an HTML line-break tag
+    (:func:`_key_lines`).
+
+    The detector also matches a header line on its own (a truncated key), and from a
+    header to an END marker named later in prose, which a tutorial is. The rule
+    table records a key block's body without its armour lines, so a
+    ``private_key`` match (*rule*) is judged as the body it is. A header is any
+    armour row's BEGIN line (:func:`_key_header_ends`), PEM or PGP.
+    """
+    text = value.replace("\\r\\n", "\n").replace("\\n", "\n")
+    if rule == "private_key" and _holds_key_material(text):
+        return True
+    return any(_holds_key_material(text[end : end + _KEY_READ]) for end in _key_header_ends(text))
+
+
+def _key_header_ends(text: str) -> Iterator[int]:
+    """The end of every private-key header in *text*, read with the rule table's
+    armour rows (their BEGIN lead, key type and suffix) by the armour detector's
+    own header reader, so a PGP header counts as a PEM one does."""
+    for row in TABLE.armour:
+        p = text.find(row.begin)
+        while p != -1:
+            found = armour._header_end(text, p, row)
+            if isinstance(found, tuple):
+                yield found[0]
+            p = text.find(row.begin, p + 1)
+
+
+def _key_lines(text: str) -> Iterator[str]:
+    """The lines of *text*. Each HTML tag on a line (``<`` up to the next ``>`` on it)
+    is dropped, and ends the line when it is a line-break tag
+    (:data:`_LINE_BREAK_TAGS`: ``<br>``, ``</p><p>``, ``<div class="x">``) or opens
+    an element right after one of the same name closed (``</span><span>``,
+    ``</td><td>``), the way a mail body writes one. The text between two tags, or
+    between a tag and its line's start or end, is a line of its own when, whitespace
+    around it aside, it is at least :data:`_PEM_MIN_LINE` base64 characters
+    (:data:`_PEM_BODY_CHARS`), so key lines stay apart from an armour header before
+    them and the text after them, and starts a line when it holds ``-----``, so the
+    next header or END marker ends the read; other text joins its line, so an armour
+    header with an inline tag (``Comment: <a href="mailto:...">Alice</a>``) stays one
+    line. A tag's name is the word after its last ``<``, and a ``<`` with no ``>``
+    after it on its line stays in the text."""
+    for line in text.splitlines():
+        piece = ""
+        cursor = 0
+        closed = ""
+        start = line.find("<")
+        while True:
+            end = -1 if start == -1 else line.find(">", start + 1)
+            segment = line[cursor:] if end == -1 else line[cursor:start]
+            run = segment.strip()
+            key = len(run) >= _PEM_MIN_LINE and set(run) <= _PEM_BODY_CHARS
+            if (key or "-----" in segment) and piece.strip():
+                yield piece
+                piece = ""
+            piece += segment
+            if end == -1:
+                break
+            tag = line[start + 1 : end].rpartition("<")[2]
+            name = (tag.strip("/ ").split(None, 1) or [""])[0].lower()
+            sibling = not segment and closed == name != "" and not tag.startswith("/")
+            if key or sibling or name in _LINE_BREAK_TAGS:
+                yield piece
+                piece = ""
+            closed = name if tag.startswith("/") else ""
+            cursor = end + 1
+            start = line.find("<", cursor)
+        yield piece
+
+
+def _holds_key_material(text: str) -> bool:
+    """Whether the lines of the first :data:`_KEY_READ` characters of *text*, up to
+    an END marker or the next header, are PEM base64 that together is at least
+    :data:`_PEM_MIN_LINE` long and :func:`_looks_random` (see :func:`_is_whole_key_block`).
+    A line of only whitespace and ``&nbsp;`` or ``&#160;`` is a blank line, as a mail
+    body writes an empty paragraph."""
+    body = ""
+    for n, raw in enumerate(_key_lines(text[:_KEY_READ])):
+        if n and raw.strip().startswith("-----"):
+            break  # an END marker or the next header ends the body
+        line = raw.split("-----", 1)[0].strip()
+        blank = not line.replace("&nbsp;", "").replace("&#160;", "").strip()
+        if blank or line.lower().startswith(_ARMOUR_HEADERS):
+            continue
+        if not set(line) <= _PEM_BODY_CHARS:
+            break
+        body += line
+        if "-----" in raw or len(body) >= _PEM_BODY_JUDGED:
+            break
+    return len(body) >= _PEM_MIN_LINE and _looks_random(body)
+
+
+#: The fewest different characters a random token body or key line holds.
+_MIN_DISTINCT_CHARS = 8
+
+
+def _looks_random(text: str) -> bool:
+    """Whether *text* has a letter, a digit and at least :data:`_MIN_DISTINCT_CHARS`
+    different characters: a filler run (``xxxx``, ``0000``, ``AAAA``) does not.
+    shortcut: a placeholder with digits and many letters (``abc...xyz0123456789``,
+    ``YourBase64Key...``) still counts; revisit if one is reported refused."""
+    return (
+        any(c.isdigit() for c in text)
+        and any(c.isalpha() for c in text)
+        and len(set(text)) >= _MIN_DISTINCT_CHARS
+    )
+
+
+def _labelled_value(value: str) -> str:
+    """The value of a labelled AWS match without what the label rule also took: a
+    closing quote, markup (``</pre>``), a further query parameter (``&ref=``) and
+    trailing punctuation. ``+``, ``/`` and ``=`` belong to a secret and stay."""
+    value = unquote(value).strip("\"'")
+    for stop in ("<", "&"):
+        value = value.partition(stop)[0]
+    return value.rstrip(".,;:!?)]}\"'")
+
+
+def _is_hard_token(rule: str, value: str, starts_word: bool) -> bool:
+    """Whether a match of one of the token kinds of :data:`_HARD_CREDENTIAL_RULES`
+    is hard. The AWS label rule takes any value after the label (up to
+    markup such as ``</pre>``), so a labelled secret counts only when it is the
+    rule table's AWS secret (:func:`_is_aws_secret`) or has the bare secret key's
+    shape, and is not the AWS docs' ``EXAMPLEKEY``. A token counts
+    only when the part after its last ``_`` is a token body (:func:`_is_token_body`), so
+    a placeholder such as ``ghp_xxxx...`` in a how-to is sent, as on main, and only
+    when it *starts_word* (:func:`_starts_a_word`)."""
+    if rule == "aws_secret_access_key":
+        secret = _labelled_value(value)
+        return (_is_aws_secret(secret) or _looks_like_secret_key(secret)) and (
+            "EXAMPLE" not in secret
+        )
+    if rule in _TOKEN_RULES:
+        return starts_word and _is_token_body(value.rsplit("_", 1)[-1])
+    return False
+
+
+#: Words a placeholder token body spells (``npm_dummyDUMMY...``, ``ABCDEF...``),
+#: four letters or longer so a random letter run seldom holds one by chance.
+_TOKEN_PLACEHOLDER_WORDS = tuple(
+    w for w in EXAMPLE_WORDS | BODY_PLACEHOLDER_PARTS | {"abcd"} if len(w) >= 4
+)
+
+
+def _is_token_body(body: str) -> bool:
+    """Whether a token's part after its last ``_`` is not filler or a placeholder:
+    :func:`_looks_random`, or letters only (about one real 36-character npm
+    suffix in 560 has no digit) with :data:`_MIN_DISTINCT_CHARS` different ones
+    and no placeholder word (:data:`_TOKEN_PLACEHOLDER_WORDS`)."""
+    if _looks_random(body):
+        return True
+    folded = body.casefold()
+    return (
+        body.isalpha()
+        and len(set(body)) >= _MIN_DISTINCT_CHARS
+        and not is_placeholder_body(body)
+        and not any(w in folded for w in _TOKEN_PLACEHOLDER_WORDS)
+    )
+
+
+#: The length of an AWS secret access key.
+_AWS_SECRET_LEN = 40
+
+
+def _is_aws_secret(secret: str) -> bool:
+    """Whether *secret* passes the rule table's own AWS secret gate: exactly 40
+    characters of the secret's alphabet and not a placeholder. A random key often
+    fails the bare key's lowercase-run or vowel test, so a labelled or key-ID-paired
+    value is not held to that test."""
+    return (
+        len(secret) == _AWS_SECRET_LEN and set(secret) <= B64STD_SET and not is_placeholder(secret)
+    )
+
+
+#: The hard kinds that are a prefixed token (no label, no key block).
+_TOKEN_RULES = _HARD_CREDENTIAL_RULES - {"aws_secret_access_key", "private_key"}
+#: The characters of a base64url run besides letters and digits.
+_RUN_CHARS = "_-"
+
+
+def _starts_a_word(before: str) -> bool:
+    """Whether a match right after *before* (the one or two characters ahead of
+    it) starts a word: the last one is not a letter, a digit, ``_`` or ``-``, or
+    the two are a JSON or C escape for a line break or tab (``\\n``, ``\\t``,
+    ``\\r``), so a token at the start of a line in a pasted log still counts.
+    Random base64url data (a click-tracking ``upn=`` value) can hold ``npm_`` and
+    24 letters and digits by chance; a real token starts at a line, a space,
+    ``=``, ``:`` or a quote."""
+    if before[-2:] in ("\\n", "\\t", "\\r"):
+        return True
+    # ASCII only: prose with no spaces between words (Chinese, Japanese) puts a
+    # token right after a letter, and a base64url run never holds a non-ASCII one.
+    last = before[-1:]
+    return not ((last.isascii() and last.isalnum()) or last in _RUN_CHARS)
+
+
+#: The characters a wrapping match is split at before its words are judged again.
+_WORD_BREAKS = str.maketrans(":=@/", "    ")
+#: How much of a wrapping match after a word break is judged with that word: room
+#: for a labelled secret with its label, quotes and separator.
+_REST_JUDGED = 128
+#: The characters a token or secret value runs through; a judged rest never ends
+#: inside such a run, so cutting it does not make a token's end.
+_VALUE_RUN_CHARS = _PEM_BODY_CHARS | frozenset(_RUN_CHARS)
+#: The known-key detector's own gate words for the labelled AWS secret rows: that
+#: rule reads no label in a text without one. A token kind never spans a word
+#: break, so its word is judged already; only a labelled secret needs the rest.
+_AWS_LABEL_WORDS = known_key.gate_words(
+    tuple(r for r in TABLE.known_keys if compat.old_rule(r.id) == "aws_secret_access_key")
+)
+
+
+def _judged_forms(value: str) -> tuple[str, ...]:
+    """*value* as matched and, when it holds any, with every default-ignorable
+    character removed, the way the credential check reads it. Both are judged:
+    :func:`_looks_random` counts an invisible character as a different one."""
+    seen = DEFAULT_IGNORABLE_RUN_RE.sub("", value)
+    return (value,) if seen == value else (value, seen)
+
+
+def _rest_after_break(value: str, start: int) -> str:
+    """Up to :data:`_REST_JUDGED` characters of *value* from *start*, cut back
+    to the start of a value run (:data:`_VALUE_RUN_CHARS`) the limit falls in."""
+    end = start + _REST_JUDGED
+    if end < len(value):
+        while end > start and value[end - 1] in _VALUE_RUN_CHARS and value[end] in _VALUE_RUN_CHARS:
+            end -= 1
+    return value[start:end]
+
+
+def _wrapped_pieces(value: str) -> Iterator[str]:
+    """Each word of a wrapping match, split at ``:``, ``=``, ``@``, ``/`` and
+    whitespace, and the rest of the match from that word on
+    (:func:`_rest_after_break`) when it is more than the word and holds a
+    :data:`_AWS_LABEL_WORDS` word, as written or percent-decoded, so a label the
+    split cut from its value (``Bearer aws_secret_access_key=SECRET``) is read
+    with it."""
+    spaced = value.translate(_WORD_BREAKS)
+    start = -1
+    for at, c in enumerate(spaced + " "):
+        if not c.isspace():
+            start = at if start < 0 else start
+            continue
+        if start < 0:
+            continue
+        yield spaced[start:at].strip("\"'-")
+        rest = _rest_after_break(value, start)
+        if len(rest) > at - start and _holds_label_word(rest):
+            yield rest.strip("\"'-")
+        start = -1
+
+
+def _holds_label_word(rest: str) -> bool:
+    """Whether *rest*, as written or percent-decoded, holds an :data:`_AWS_LABEL_WORDS` word."""
+    lows = {rest.lower(), unquote(rest).lower()}
+    return any(w in low for w in _AWS_LABEL_WORDS for low in lows)
+
+
+def _piece_is_hard(piece: str) -> bool:
+    """Whether the whole credential check finds a hard token in *piece*, as
+    written or percent-decoded."""
+    for _ in range(_MAX_URL_DECODE_PASSES + 1):
+        if any(_is_hard_token(r, v, w) for r, v, w in _credential_matches(piece)):
+            return True
+        decoded = unquote(piece)
+        if decoded == piece:
+            break
+        piece = decoded
+    return False
+
+
+def _record_is_hard(rule: str, value: str, starts_word: bool) -> bool:
+    """Whether one credential-check match is a :data:`_HARD_CREDENTIAL_RULES` kind.
+
+    The match is judged as matched and with its default-ignorable characters
+    removed (:func:`_judged_forms`); *starts_word* is read from the text as written.
+    Any match that holds a whole key block is hard, whatever rule id the
+    credential check gave it (a key block far after a header named in prose is
+    labelled ``credential_pattern``). Any match that is not hard itself, a key
+    block or a labelled AWS value that
+    failed its shape check included, can enclose a hard token in a wider span
+    (``https://user:TOKEN@``, ``Bearer TOKEN``, ``SessionToken: TOKEN``), so each
+    word of it and the rest after each word break (:func:`_wrapped_pieces`) is
+    judged again by the whole credential check, as written and percent-decoded. A
+    token match is judged where it stands and its words are not judged again, so a
+    token shape inside random data is not cut loose from what it sits in.
+    """
+    forms = _judged_forms(value)
+    if any(_is_whole_key_block(rule, f) or _is_hard_token(rule, f, starts_word) for f in forms):
+        return True
+    if rule in _TOKEN_RULES:
+        return False
+    return any(_piece_is_hard(piece) for f in forms for piece in _wrapped_pieces(f))
+
+
+def _holds_hard_credential(text: str) -> bool:
+    """Whether the credential check finds a :data:`_HARD_CREDENTIAL_RULES` kind in
+    *text* or in a percent-decoded form of one of its links."""
+    return any(
+        _record_is_hard(rule, value, starts_word)
+        for form, in_link in ((text, False), *((f, True) for f in _link_decodings(text)))
+        for rule, value, starts_word in _credential_matches(form, in_link)
+    )
+
+
+def body_field_match_refusal(
+    bodies: Mapping[str, str], server: str, tool: str, command_limit: int
+) -> str | None:
+    """The refusal for a listed body field over *command_limit* that holds a hard
+    credential, else ``None``.
 
     The gate judges the *bodies* (field name to text) with the one document-body
     scan (``_first_tool_input_denial(..., command_rules=False)``: size ceiling and
-    path tier) and calls this only for a call that scan let through. A credential
-    or a link that carries data out is logged, never refused. The warning names
-    the server, tool, field and check, never the body or the match.
+    path tier) and calls this only for a call that scan let through. *command_limit*
+    is the 20 KiB command-scan ceiling: without a row, a field over it is refused for
+    its size, so for such a field a credential of a :data:`_HARD_CREDENTIAL_RULES`
+    kind refuses the call, in the text or in a link. Every other hit there is logged
+    and allowed, as on main: the generic credential kinds and every exfiltration
+    rule fire on ordinary mail (a safe link, a presigned image, a signature block)
+    with no secret in it. A field within the limit got the full command scan
+    without a row, which has no credential or link check, so any match there is
+    logged and allowed. The warning and the refusal name the server, tool, field
+    and check, never the body or the match.
     """
+    bare = _bare_tool(tool, server)
     for field, s in bodies.items():
-        # The credential test is the rule table, which masks only a value that grants
-        # access, so an inline image, a document link, an SRI digest or an ARN is not a hit.
-        has_credential = redact_credentials(s)[0] != s
-        for check, hit in (
-            ("credential", has_credential),
-            ("exfiltration-URL", bool(scan_exfiltration_urls(s))),
-        ):
+        has_credential = _has_credential(s)
+        has_link = bool(scan_exfiltration_urls(s))
+        if (has_credential or has_link) and len(s) > command_limit and _holds_hard_credential(s):
+            logger.warning(
+                "message body field %r of @%s/%s matched the credential check; refused",
+                field,
+                server,
+                bare,
+            )
+            return (
+                f"Blocked: the {field!r} field of @{server}/{bare} matched the credential "
+                f"check and is over the {command_limit} char command-scan limit; "
+                "refused rather than sent"
+            )
+        for check, hit in (("credential", has_credential), ("exfiltration-URL", has_link)):
             if hit:
                 logger.warning(
                     "message body field %r of @%s/%s matched the %s check; allowed",
                     field,
                     server,
-                    _bare_tool(tool, server),
+                    bare,
                     check,
                 )
+    return None
 
 
 def oversize_field(params: Mapping[str, Any], limit: int) -> str | None:
