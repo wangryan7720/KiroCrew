@@ -47,7 +47,7 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -652,6 +652,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
     slot = turn.slot
     state = turn.state
     user_typed_len = turn.user_typed_len
+    user_typed_message = turn.user_typed_message
     if turn._agent_started:
         # The agent started this turn and is answering no prompt, so nothing is
         # built and no one-shot input (a held note, a replay, the first-turn
@@ -1084,6 +1085,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             quick_prompt=_is_quick_prompt,
             prompt_expanded=prompt_expanded,
         )
+        # A message its producer marked as partly context (an API request's history
+        # around its last user message) is the person's only in its user segment,
+        # as long as that segment still stands where it was handed over.
+        _typed_segments = segments_of(user_typed_message)
+        _own = [i for i, (source, _) in enumerate(_typed_segments) if source == SOURCE_USER]
+        if len(_typed_segments) > 1 and len(_own) == 1:
+            _own_text = _typed_segments[_own[0]].text
+            _own_start = _user_range[0] + sum(len(text) for _, text in _typed_segments[: _own[0]])
+            if message[_own_start : _own_start + len(_own_text)] == _own_text:
+                _user_range = (_own_start, _own_start + len(_own_text))
         if _context_is_new and not _provider_has_history and not is_slash:
             await _prewarm_startup_query(
                 state,
