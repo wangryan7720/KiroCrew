@@ -9,10 +9,12 @@ from creeping up to that ceiling and staying there:
   work; a pinned tab, a tab an armed auto-nudge loop drives and a crew worker tab
   bound to an open work item are always built;
 * :func:`idle_slot_sweep_loop` archives idle tabs through the tab-close path,
-  but only while the count is at or above :data:`SWEEP_HIGH_WATER`.
+  but only while the count is at or above :data:`SWEEP_HIGH_WATER`. A tab whose
+  folder sets a Chat expiry time follows that instead, at any count.
 
 Either path tells the person through one notification that links to History, so
-a tab that left the sidebar is never gone without a word.
+a tab that left the sidebar is never gone without a word. A folder's Chat expiry
+time posts none: the person set it on that folder, as they would close the tab.
 
 The idle selection is :func:`select_idle_slot_keys`, the same one the "Clean up
 sessions" button runs, so the button and the sweep cannot disagree on which tab
@@ -276,6 +278,42 @@ def slot_last_activity(slot: "_ChatSlot") -> float:
     return _parse_ts(slot.created_at)
 
 
+def _slot_folder_id(slot: "_ChatSlot") -> str:
+    folder_id = getattr(slot, "folder_id", "")
+    return folder_id if isinstance(folder_id, str) else ""
+
+
+def folder_expiry_cutoffs(state: "DashboardState", now: float) -> dict[str, float]:
+    """Per live slot whose folder sets a Chat expiry time: the time it must be idle since.
+
+    A folder's own ``chat_expiry_hours``, else the nearest ancestor's (the walk
+    ``project_dir`` is inherited by). A stored value that is not a positive whole
+    number counts as unset. A slot in no folder, or under no folder that sets
+    one, is absent.
+    """
+    by_id = {str(f.get("id") or ""): f for f in state._folders if isinstance(f, dict)}
+
+    def _hours(folder_id: str) -> int:
+        seen: set[str] = set()
+        while folder_id and folder_id not in seen:
+            seen.add(folder_id)
+            folder = by_id.get(folder_id)
+            if folder is None:
+                return 0
+            hours = folder.get("chat_expiry_hours")
+            if isinstance(hours, int) and not isinstance(hours, bool) and hours > 0:
+                return hours
+            folder_id = str(folder.get("parent_id") or "")
+        return 0
+
+    cutoffs: dict[str, float] = {}
+    for name, slot in list(state._slots.items()):
+        hours = _hours(_slot_folder_id(slot))
+        if hours:
+            cutoffs[name] = now - hours * 3600
+    return cutoffs
+
+
 #: The longest slot key a foreground report may name (the ``slot_read`` bound).
 _MAX_FOREGROUND_KEY = 512
 
@@ -438,6 +476,7 @@ def _still_idle_check(
     cutoff: float,
     *,
     subscribed: set[str] | None,
+    folder_id: str | None = None,
 ) -> Callable[[], None]:
     """The synchronous re-check ``close_slot`` runs right before it pops *slot*.
 
@@ -448,6 +487,9 @@ def _still_idle_check(
     *subscribed* is the set the pass selected with, since reading the store
     blocks. The active service's records are read again here: a service can add
     one after the pass read its set (:func:`service_subscribed_slot_keys`).
+
+    *folder_id* is the folder the slot was judged in: *cutoff* came from that
+    folder's Chat expiry time, so a slot filed elsewhere since is kept.
     """
 
     def _check() -> None:
@@ -465,6 +507,7 @@ def _still_idle_check(
             or name in subscribed
             or name in service_subscribed_slot_keys()
             or slot_last_activity(slot) >= cutoff
+            or (folder_id is not None and _slot_folder_id(slot) != folder_id)
             or name in foreground_slot_keys(state)
             or has_pending_approval(state, slot)
             or subagents_attached_now(state, slot)
@@ -519,7 +562,12 @@ def notify_left_in_history(
 async def sweep_idle_slots(
     state: "DashboardState", idle_days: int, *, now: float | None = None
 ) -> list[str]:
-    """Archive idle slots while the live count is at or above :data:`SWEEP_HIGH_WATER`.
+    """Archive idle slots: those past their folder's Chat expiry time, and the rest past
+    *idle_days* while the live count is at or above :data:`SWEEP_HIGH_WATER`.
+
+    A folder's Chat expiry time (:func:`folder_expiry_cutoffs`) applies at any
+    live count and replaces *idle_days* for that folder's slots, shorter or
+    longer; *idle_days* ``0`` turns off only the high-water rule.
 
     Each slot closes through ``close_slot``, the tab-✕ path, so it is saved to
     history as closed and can be resumed later. App-owned slots are never swept:
@@ -530,11 +578,18 @@ async def sweep_idle_slots(
     bound to an open work item. The same re-check runs right before
     ``close_slot`` (whose first step retires the slot's loop) and again right
     before the pop, so a slot that started a turn, got pinned, gained a loop, an
-    approval, a child or a viewer, or saw new activity is kept. One notification reports
-    what was archived. Returns the archived keys.
+    approval, a child or a viewer, moved to another folder, or saw new activity is kept.
+    One notification reports what the high-water rule archived; the folder rule posts
+    none, since the person set that expiry. Returns the archived keys.
     """
-    if idle_days <= 0 or state.live_slot_count() < SWEEP_HIGH_WATER:
+    now = time.time() if now is None else now
+    high_water = idle_days > 0 and state.live_slot_count() >= SWEEP_HIGH_WATER
+    expiry = folder_expiry_cutoffs(state, now)
+    if not high_water and not expiry:
         return []
+    # Each slot is judged by the folder it is filed in now; the re-check keeps one
+    # filed elsewhere by the time it would close.
+    filed_in = {name: _slot_folder_id(slot) for name, slot in state._slots.items()}
     # Before the loop read: this read can await the store, and the selection then
     # sees the loops as they are now.
     subscribed = await resource_subscribed_slot_keys()
@@ -546,11 +601,17 @@ async def sweep_idle_slots(
         # than end a loop by closing its tab.
         logger.info("Idle slot sweep skipped: the auto-nudge service is not running")
         return []
-    cutoff = (time.time() if now is None else now) - idle_days * 86400
-    stale, _ = select_idle_slot_keys(
+    cutoffs = list(expiry.values())
+    global_cutoff = None
+    if high_water:
+        global_cutoff = now - idle_days * 86400
+        cutoffs.append(global_cutoff)
+    # The latest cutoff of either rule, so the selection holds every slot one of
+    # them may take; each is then held to its own below.
+    candidates, _ = select_idle_slot_keys(
         state,
         looped=looped,
-        cutoff=cutoff,
+        cutoff=max(cutoffs),
         subscribed=subscribed,
         skip_running=True,
         skip_app_owned=True,
@@ -559,15 +620,20 @@ async def sweep_idle_slots(
     from kiro_crew.dashboard import chat_handlers  # circular: chat_handlers -> state
 
     archived: list[str] = []
-    for name in stale:
+    for name in candidates:
+        cutoff = expiry.get(name, global_cutoff)
         slot = state._slots.get(name)
-        if slot is None or slot.is_closing:
+        if cutoff is None or slot is None or slot.is_closing:
+            continue
+        if slot_last_activity(slot) >= cutoff:
             continue
         if await asyncio.to_thread(crew_bound_on_disk, name):
             continue
         if await _queued_or_attached(state, slot):
             continue
-        still_idle = _still_idle_check(state, slot, name, cutoff, subscribed=subscribed)
+        still_idle = _still_idle_check(
+            state, slot, name, cutoff, subscribed=subscribed, folder_id=filed_in.get(name, "")
+        )
         try:
             # Synchronous and immediately before the call: no await may separate
             # this check from close_slot retiring the slot's loop.
@@ -581,12 +647,18 @@ async def sweep_idle_slots(
             logger.info("Idle slot sweep kept %s: %s", name, exc.code)
             continue
         archived.append(name)
-    if archived:
+    by_folder = sum(1 for name in archived if name in expiry)
+    by_count = len(archived) - by_folder
+    if by_count:
         logger.info(
-            "Idle slot sweep archived %d session(s) idle over %d day(s)", len(archived), idle_days
+            "Idle slot sweep archived %d session(s) idle over %d day(s)", by_count, idle_days
         )
         notify_left_in_history(
-            state, "moved_to_history_idle", len(archived), days=idle_days, limit=MAX_LIVE_SLOTS
+            state, "moved_to_history_idle", by_count, days=idle_days, limit=MAX_LIVE_SLOTS
+        )
+    if by_folder:
+        logger.info(
+            "Idle slot sweep archived %d session(s) idle past their folder's expiry", by_folder
         )
     return archived
 
