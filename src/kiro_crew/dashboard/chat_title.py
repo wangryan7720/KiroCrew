@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
@@ -427,8 +428,7 @@ def _attachment_labels(paths: tuple[str, ...]) -> dict[str, str]:
         while depth < len(segments):
             mine = "/".join(segments[-depth:])
             clash = any(
-                other != norm
-                and "/".join([s for s in other.split("/") if s][-depth:]) == mine
+                other != norm and "/".join([s for s in other.split("/") if s][-depth:]) == mine
                 for other in normalized.values()
             )
             if not clash:
@@ -670,9 +670,7 @@ def _prompt_lines(messages: list[dict[str, Any]]) -> tuple[list[str], bool]:
     return lines, truncated
 
 
-def _build_title_prompt(
-    messages: list[dict[str, Any]], *, ui_language: str = ""
-) -> str | None:
+def _build_title_prompt(messages: list[dict[str, Any]], *, ui_language: str = "") -> str | None:
     """Build a title generation prompt from conversation messages.
 
     ``ui_language`` is a validated BCP-47 tag (see ``_ui_language``); ``""``
@@ -792,9 +790,7 @@ async def _reveal_title(
         await asyncio.sleep(_TITLE_REVEAL_STEP_SECS)
 
 
-def _validate_title_reply(
-    text: str, *, control_words: tuple[str, ...] = ("SKIP", "KEEP")
-) -> str:
+def _validate_title_reply(text: str, *, control_words: tuple[str, ...] = ("SKIP", "KEEP")) -> str:
     """Clean, redact and shape-check an LLM title reply; ``""`` means no title.
 
     Shared by the initial titling and the refresh so the two paths cannot drift:
@@ -1340,9 +1336,15 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
         key = await _ticket_key_if_enabled(_ticket_key_from_messages(messages))
         failed = False
         try:
-            title = await _generate_title_via_kiro(
-                state, messages, session_key=effective_session_key(slot)
-            )
+            if user_rate_limit_pauses_background(state.sessions):
+                # Kiro's per-user limit is in force: this call would be throttled
+                # too, so take the failed-call path (unlocked) without sending it.
+                logger.info("Auto-title: paused under the rate limit for slot %s", slot.key)
+                title, failed = "", True
+            else:
+                title = await _generate_title_via_kiro(
+                    state, messages, session_key=effective_session_key(slot)
+                )
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1555,6 +1557,10 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
     # becomes refresh-eligible at turn >= 24 — e.g. rehydrated mid-life — gets
     # ONE refresh, not a catch-up burst. The budget is a ceiling, not a quota.
     if not _title_refresh_due(slot._title_refresh_mark, user_count, every, milestones):
+        return
+    if user_rate_limit_pauses_background(state.sessions):
+        # Unspent: the milestone stays due for the next chat_done after the pause.
+        logger.info("Title refresh: paused under the rate limit for slot %s", slot.key)
         return
     slot._title_in_flight = True
     # Consume the milestone up-front: a failed/KEEP attempt must not be retried

@@ -132,3 +132,21 @@ def _reset_kas_parent_notes():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_user_rate_limit_pause():
+    """No per-user rate-limit frame recorded yet: ``user_rate_limit_errors`` keeps the
+    last one's time, and a test that raised one would pause the background titles,
+    tips and suggestions of the tests after it on the worker."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.user_rate_limit_errors")
+        if module is not None:
+            module._last_user_rate_limit_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
