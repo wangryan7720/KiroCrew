@@ -14,6 +14,7 @@ import pytest
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.testing.wait import await_until
 from kiro_crew.weixin.client import (
+    EP_SEND_MESSAGE,
     ILINK_APP_ID,
     ITEM_TEXT,
     MSG_STATE_FINISH,
@@ -454,6 +455,146 @@ def test_send_message_chunks_oversized_replies(tmp_path):
     assert all(len(c["text"]) <= WEIXIN_CHUNK_LIMIT for c in client.sent)
 
 
+class RejectingClient(FakeClient):
+    """Answers each send with the next scripted iLink reply; the rest succeed."""
+
+    def __init__(self, *replies: dict):
+        super().__init__()
+        self._replies = list(replies)
+
+    async def send_message(self, *, to, text, context_token, client_id):
+        await super().send_message(
+            to=to, text=text, context_token=context_token, client_id=client_id
+        )
+        if self._replies:
+            reply = self._replies.pop(0)
+            code = protocol_error_code(reply)
+            if code is not None:
+                raise WeixinSendError(EP_SEND_MESSAGE, code, reply)
+        return {"errcode": 0}
+
+
+def _make_rejecting(
+    tmp_path, *replies: dict, token: str | None = "ctx-stale"
+) -> tuple[WeixinTransport, RejectingClient]:
+    client = RejectingClient(*replies)
+
+    async def dispatch(msg: InboundMessage) -> None:
+        return None
+
+    t = WeixinTransport(
+        client,
+        account_id="acct1",
+        ctx_store=ContextTokenStore(str(tmp_path)),
+        dispatch=dispatch,
+        dm_policy="open",
+    )
+    if token is not None:
+        t._ctx.set("acct1", "userA", token)
+    return t, client
+
+
+#: Splits into more than one iLink message under ``WEIXIN_CHUNK_LIMIT``.
+_LONG_REPLY = "\n\n".join(["z" * 1500] * 4)
+
+
+@pytest.mark.parametrize("errmsg", ["", "unknown error", "Unknown Error"])
+def test_send_message_retries_once_without_a_stale_context_token(tmp_path, errmsg, caplog):
+    """A ``-2`` with no cause named is a context token that expired (about a day
+    after the peer's last message); the same message goes out once more without it."""
+    t, client = _make_rejecting(tmp_path, {"ret": -2, "errmsg": errmsg})
+
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.transport"):
+        client_id = asyncio.run(t.send_message("userA", "nudge"))
+
+    assert [c["context_token"] for c in client.sent] == ["ctx-stale", None]
+    assert [c["text"] for c in client.sent] == ["nudge", "nudge"]
+    assert [c["client_id"] for c in client.sent] == [client_id, client_id]
+    assert any("without the stored context_token" in r.getMessage() for r in caplog.records)
+    assert t._ctx.get("acct1", "userA") is None, "the dead token is forgotten"
+    fresh = ContextTokenStore(str(tmp_path))
+    fresh.restore("acct1")
+    assert fresh.get("acct1", "userA") is None, "and forgotten on disk too"
+
+    asyncio.run(t.send_message("userA", "again"))
+    assert [c["context_token"] for c in client.sent][2:] == [None], "no second rejection"
+
+
+@pytest.mark.parametrize("errmsg", ["prepare failed", "frequency limit"])
+def test_send_message_does_not_retry_a_rejection_that_names_its_cause(tmp_path, errmsg):
+    """``prepare failed`` is the per-inbound send allowance used up; a retry cannot
+    help, and any other named cause is not a stale token either."""
+    t, client = _make_rejecting(tmp_path, {"ret": -2, "errmsg": errmsg})
+
+    with pytest.raises(WeixinSendError) as exc:
+        asyncio.run(t.send_message("userA", "nudge"))
+
+    assert len(client.sent) == 1
+    assert errmsg in str(exc.value)
+
+
+def test_send_message_surfaces_a_second_rejection_with_its_errmsg(tmp_path):
+    t, client = _make_rejecting(
+        tmp_path, {"ret": -2, "errmsg": "unknown error"}, {"ret": -2, "errmsg": "unknown error"}
+    )
+
+    with pytest.raises(WeixinSendError) as exc:
+        asyncio.run(t.send_message("userA", "nudge"))
+
+    assert [c["context_token"] for c in client.sent] == ["ctx-stale", None]
+    assert exc.value.code == -2
+    assert "unknown error" in str(exc.value)
+
+
+def test_send_message_without_a_stored_token_does_not_retry(tmp_path):
+    """No token was attached, so there is nothing to drop: the rejection stands."""
+    t, client = _make_rejecting(tmp_path, {"ret": -2, "errmsg": ""}, token=None)
+
+    with pytest.raises(WeixinSendError):
+        asyncio.run(t.send_message("userA", "nudge"))
+
+    assert [c["context_token"] for c in client.sent] == [None]
+
+
+def test_a_token_the_peer_refreshed_during_the_retry_is_kept(tmp_path):
+    t, client = _make_rejecting(tmp_path, {"ret": -2, "errmsg": ""})
+
+    async def refresh_mid_send():
+        async def send(**kw):
+            await real_send(**kw)
+            t._ctx.set("acct1", "userA", "ctx-fresh")
+
+        real_send, client.send_message = client.send_message, send  # type: ignore[method-assign]
+        await t.send_message("userA", "nudge")
+
+    asyncio.run(refresh_mid_send())
+
+    assert t._ctx.get("acct1", "userA") == "ctx-fresh"
+
+
+def test_a_chunked_send_drops_the_stale_token_once_and_for_every_later_part(tmp_path):
+    t, client = _make_rejecting(tmp_path, {"ret": -2, "errmsg": ""})
+
+    asyncio.run(t.send_message("userA", _LONG_REPLY))
+
+    parts = [c["text"] for c in client.sent]
+    assert len(parts) >= 3 and parts[0] == parts[1], "only the rejected part went out twice"
+    assert [c["context_token"] for c in client.sent] == ["ctx-stale"] + [None] * (len(parts) - 1)
+    assert client.sent[0]["client_id"] == client.sent[1]["client_id"]
+    assert len({c["client_id"] for c in client.sent}) == len(parts) - 1
+
+
+def test_a_rejection_after_the_first_part_landed_is_not_a_stale_token(tmp_path):
+    """The first part went through with the token, so a later ``-2`` is something
+    else (a rate limit): it is raised, not retried."""
+    t, client = _make_rejecting(tmp_path, {"ret": 0}, {"ret": -2, "errmsg": ""})
+
+    with pytest.raises(WeixinSendError):
+        asyncio.run(t.send_message("userA", _LONG_REPLY))
+
+    assert [c["context_token"] for c in client.sent] == ["ctx-stale", "ctx-stale"]
+
+
 def test_resolve_conversation_is_the_peer_id(tmp_path):
     t, _, _ = _make(tmp_path)
     assert asyncio.run(t.resolve_conversation("userA")) == "userA"
@@ -832,6 +973,8 @@ def test_send_message_raises_on_a_rejected_message(tmp_path):
         with pytest.raises(WeixinSendError) as exc:
             await client.send_message(to="userA", text="hi", context_token=None, client_id="c1")
         assert exc.value.code == -2
+        assert exc.value.errmsg == "frequency limit"
+        assert "code=-2" in str(exc.value) and "frequency limit" in str(exc.value)
 
     asyncio.run(go())
 
