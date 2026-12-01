@@ -72,5 +72,9 @@
  * agent and workspace on `open`, the own-slot list and status, a former built-in's
  * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
  * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
+ *
+ * Level 25 adds the backend SDK's stdio MCP server for an app's own tools and the
+ * `neutralizeAmbient` key of an agent's MCP policy; the dashboard gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 24
+export const APP_SDK_LEVEL = 25

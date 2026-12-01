@@ -115,6 +115,11 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds the backend SDK's ``serve_mcp_tools``: an app's own stdio MCP server on the
+gateway's loop, each call's arguments checked against the schema it lists and audited
+as ``app:<name>``; and ``neutralizeAmbient`` in an agent's ``agent_mcp_policy.json``
+entry, which neutralizes every ambient MCP server the entry does not grant.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25

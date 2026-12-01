@@ -1638,6 +1638,41 @@ for the app agent only once the gateway's overlay wraps the app agent's copy.
 Pinned by
 `test_app_bridges_agent_configs.py::TestAGrantResolvesWhatTheDefaultAgentMounts`.
 
+### 3.2 `neutralizeAmbient` denies every ambient server an entry does not grant (seam level 25)
+
+An app that keeps its agents away from the user's own MCP servers had to list each of
+them under `neutralize`, which needed the server inventory and a probe of every server
+for its tool names. An agent's entry may instead carry `"neutralizeAmbient": true`:
+`_apply_agent_mcp_policy` then adds a `neutralize` entry for every server of the Kiro
+global `mcp.json` (`_global_mcp_specs`) that the entry does not grant and that the
+agent's own `mcpServers` does not hold (its template's servers, the app's own
+`<app>:<server>` entries and a materialized managed ref), with the tool list an
+explicit `neutralize` entry gives that server, else none. Each is written as every
+`neutralize` entry is, the server's own launch with `disabled: true`, so it never starts,
+and its `@server` refs leave `tools` and `allowedTools`. A server reached at a `url` is
+neutralized as one started by a `command` is, for an explicit entry too; an entry that
+launches neither (a toggle placeholder) has nothing to override and is skipped.
+
+It only removes reach: a grant still wins over it, the agent's own servers are never
+touched, and an entry without the key is applied exactly as before. It is a
+restriction, so any value but a literal `false` turns it on.
+
+A policy that cannot be read never reads as "grant nothing, deny nothing". An absent
+file declares nothing, as before. A file that is there but is not a JSON object (not
+UTF-8, not JSON, another type, a read that fails) is read as
+`agent_mcp_policy_entry.unreadable_policy()`, and an `agents` map, an entry, or its
+`servers` or `neutralize` that is present and not an object reads as
+`FAIL_CLOSED_ENTRY` for that agent: no grant, no prompt, and every ambient server
+neutralized. Each is logged and leaves one `app_mcp_policy_unreadable` denial in the
+Security Event Log (caller `system`, source `app_agent_materialization`), once per read.
+The pin tool counts a tree whose Python names the key at level 25
+(`agent_mcp_policy_entry.POLICY_KEY_LEVELS`), since a host below it ignores the key.
+
+Writer: `apps/agent_mcp_policy_entry.py`, `apps/bridges_agents.py::_agent_mcp_policy`,
+`_apply_agent_mcp_policy`, `_apply_agent_prompt`; `scripts/adoption_pin.py`
+(`_POLICY_KEY_LEVELS`). Pinned by `test/test_app_agent_mcp_policy_ambient.py` and
+`test/test_app_metadata_undecodable.py`.
+
 ## 4. A generated prompt is pinned through the app's policy
 
 An agent template packaged inside an app can only name paths that exist at
@@ -8411,9 +8446,11 @@ pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills
 `*` in a `permissions.api` entry (§ Scoped frontend HTTP transport); level 24 extends
 `ctx.chat_slots` for an app's own worker slots: `open`'s `agent` and `workspace`, `slots`
 and `status`, a pin row's `legacySlotKeyPrefixes`, `set_model`, `revoke_trust`,
-`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41). Several seams
+`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41); level 25 adds
+the backend SDK's `serve_mcp_tools`, an app's own stdio MCP server (§40), and
+`neutralizeAmbient` in an agent's `agent_mcp_policy.json` entry (§3.2). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22 and 24, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24 and 25, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10859,6 +10896,7 @@ that wants one helper does not pay for the security stack.
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
+| MCP server (level 25) | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | `mcp_shared.run_mcp_stdio_loop` with `tools_owner=call_tool`; each call through `mcp_shared.call_tool_with_logging` (caller `app:<name>`), its arguments through `validation.coerce_mcp_tool_args_json_schema` and `validation.validate_mcp_tool_arguments` |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -11129,6 +11167,33 @@ optional digest, no progress callback and no target outside the data directory, 
 is not gated by a permission: it only narrows a fetch the app's own code could make
 into its own directory.
 
+**An app's own MCP server** (level 25). `serve_mcp_tools` is the stdio server an app
+runs for the tools its agents call, the gateway's loop and checks by reference
+(`apps/backend_sdk/mcp_server.py`). It copies *tools* once through JSON (each a named
+tool, listed once, or `ValueError`), and that copy is what `tools/list` answers and what
+each call's arguments are checked against, so the schema enforced is the schema
+published. A call that names a tool the server does not list, or whose arguments fail
+the gateway's fail-closed schema subset after the string-retyping repair, is refused
+before the app's handler runs; a handler that raises, or answers with anything but text,
+becomes an `Error: <tool> failed: ...` answer, its markers neutralized. Every call,
+refused or run, writes the one `tool_invocation` row `call_tool_with_logging` writes,
+with `session_key` (the row's caller) `app:<name>` and `downstream_service`
+`<name>:<server>`, the registered server's key, and every string argument withheld. The
+name is the `app_name` the app passes, else the `KIROCREW_APP_NAME` the gateway set, and
+must match the app-name grammar (`LookupError`); attribution is cooperative, as for
+`audit_log`, and the rows are not `critical`. A process the gateway did not boot
+resolves its platform context first (`_platform.ensure_context`), so the rows are
+redacted under the edition's policy. Whether the managed tool policy applies is decided
+by where `call_tool` lives (`run_mcp_stdio_loop`'s `tools_owner`, read by
+`serves_managed_tools`), because the SDK's own wrapper is gateway code: an installed
+app's handler is outside the package, so its calls are not refused by a policy read
+that names only the gateway's managed tools and that a server on the shared runtime
+could never attest, exactly as when the app hands the loop its own handler. A handler
+under the package (a wheel copy) keeps the policy, and a handler whose code location
+cannot be read keeps it too. It holds nothing per caller: the server's name, the app's
+name and the tool copy are fixed at start and the same for every call. It adds no
+reach, so no permission gates it: the tools are the app's own, in the app's own process.
+
 **No widening knob.** A public signature carries only the parameters the apps use, and
 never one that adds reach. `sandboxed_argv` accepts the `standard` and `strict` tiers
 and refuses any other value (`off` included) with `ValueError` before anything is
@@ -11314,7 +11379,8 @@ a fifth batch: `mkdirs_owner_only`, `owner_only_opener_for`, `prepare_owner_only
 `effective_sandbox_mode`, `publish_denied_reason`, `gitlab_hosts`,
 `gitlab_ambient_token_allowed`, `contains_credential_finding`, `sanitize_json_values`,
 `JobError`, `UnknownJobKind` and `SpawnError`, plus the context members `ctx.skills_dir`,
-`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). A host from level 7
+`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). Level 25 adds
+`serve_mcp_tools`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11409,7 +11475,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/mcp_server.py`, `mcp_shared.py` and
+`mcp_shared_dispatch.py` (`tools_owner`), `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
 `ctx.refresh_agents`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
@@ -11426,8 +11493,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
-`test/test_app_context_refresh_agents.py`, `test/test_audit_sdk.py` and
-`test/test_builtin_adoption_pins.py`.
+`test/test_app_context_refresh_agents.py`, `test/test_app_backend_sdk_mcp_server.py`,
+`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)

@@ -21,6 +21,12 @@ from pathlib import Path
 from typing import Any, Container, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.apps.agent_mcp_policy_entry import (
+    agent_entry,
+    neutralizes_ambient,
+    record_fail_closed,
+    unreadable_policy,
+)
 from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS, host_placeholder_values
 from kiro_crew.apps.bridges_mcp_config import (
     _health_reconcile_guard,
@@ -46,7 +52,7 @@ from kiro_crew.config.loader import (
     schedule_materialized_agents_refresh,
 )
 from kiro_crew.file_uri import file_uri_path_text
-from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+from kiro_crew.mcp_cleanup import mcp_entry_is_muted, mcp_entry_names_launch
 from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY
 from kiro_crew.mcp_utils import without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
@@ -73,13 +79,25 @@ def _agent_mcp_policy(app_name: str) -> dict[str, Any]:
 
     Lives in the app's DATA dir (user state), never in the app's code, so a
     packaged/read-only app can still have per-user policy.
+
+    Only an absent file declares nothing. A file that is there but cannot be read
+    as a JSON object (not UTF-8, not JSON, not an object, a read that fails) is
+    ``agent_mcp_policy_entry.unreadable_policy()``, which grants nothing and
+    neutralizes every ambient server for each agent, recorded once here: reading it
+    as ``{}`` would hand the app's agents the ambient servers its policy may deny.
     """
     path = app_dir(app_name) / "data" / AGENT_MCP_POLICY_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        record_fail_closed(f"app {app_name!r}", f"is unreadable ({type(exc).__name__})")
+        return unreadable_policy()
+    if not isinstance(data, dict):
+        record_fail_closed(f"app {app_name!r}", "is not a JSON object")
+        return unreadable_policy()
+    return data
 
 
 def _global_mcp_specs() -> dict[str, Any]:
@@ -138,8 +156,8 @@ def _apply_agent_prompt(
     the failure this function exists to prevent, so a relative or missing path is
     dropped with a warning rather than written through to the agent file.
     """
-    per_agent = (policy.get("agents") or {}).get(agent_name) or {}
-    raw = per_agent.get("prompt")
+    # The MCP merge of the same entry has already recorded a damaged one.
+    raw = agent_entry(policy, agent_name, record=False).get("prompt")
     if not isinstance(raw, str) or not raw:
         return agent_data
     path = Path(file_uri_path_text(raw) if raw.startswith("file://") else raw)
@@ -261,28 +279,36 @@ def _apply_agent_mcp_policy(
 
         {"agents": {"<agent-name>": {
             "servers":   {"<server>": {"autoApprove": [...], "disabledTools": [...]}},
-            "neutralize": {"<server>": [<every tool name>]}}}}
+            "neutralize": {"<server>": [<every tool name>]},
+            "neutralizeAmbient": true}}}
 
     ``servers`` entries are granted (spec merged + ``@server`` added to
     ``tools``); ``neutralize`` entries are declared with every tool disabled and
     are NOT added to ``tools``.  Explicit tool lists rather than a wildcard: the
     app discovers the real tool names, so a server that grows a tool cannot
-    quietly slip through a stale pattern.
+    quietly slip through a stale pattern.  ``neutralizeAmbient`` (seam level 25)
+    adds a ``neutralize`` entry for every server of the global MCP config that
+    the policy does not grant and the agent does not declare itself, with the
+    tools a ``neutralize`` entry lists for it or none, so an app denies the
+    user's servers without listing them. The entry is read by
+    ``agent_mcp_policy_entry.agent_entry``, so a damaged one grants nothing and
+    neutralizes every ambient server.
 
     ``builtin`` is whether the app is first party (shipped and holding its own
     install): only then may a grant copy a server the default agent mounts, since a
     user-installed app writes its own policy file and no owner consent covers it.
     """
-    per_agent = (policy.get("agents") or {}).get(agent_name) or {}
+    per_agent = agent_entry(policy, agent_name)
     granted = per_agent.get("servers") or {}
     neutralized = per_agent.get("neutralize") or {}
+    neutralize_ambient = neutralizes_ambient(per_agent)
 
     # The ceiling filter below runs even with NO per-app policy: a template's own
     # `allowedTools` needs checking regardless of whether the user has granted or
     # neutralized anything, and returning early here left exactly those entries
     # unchecked.
     filtered_allowed = _ceiling_filtered_allowed(agent_data.get("allowedTools") or [], agent_name)
-    if not granted and not neutralized:
+    if not granted and not neutralized and not neutralize_ambient:
         if filtered_allowed == list(agent_data.get("allowedTools") or []):
             return agent_data
         return {**agent_data, "allowedTools": filtered_allowed}
@@ -292,7 +318,15 @@ def _apply_agent_mcp_policy(
     allowed = filtered_allowed
     # Needed by BOTH branches: a policy entry names a server, it does not carry
     # the launch spec, so the real command/args/env come from the ambient config.
-    ambient = _global_mcp_specs() if (granted or neutralized) else {}
+    ambient = _global_mcp_specs()
+    if neutralize_ambient:
+        # Every ambient server the agent neither is granted nor declares itself (its
+        # app's own servers, a managed server it references, its template's own),
+        # with the tool list an explicit entry gives it.
+        neutralized = {
+            **{name: [] for name in ambient if name not in granted and name not in servers},
+            **neutralized,
+        }
     # What the default agent mounts: the rebuild's merge of the MCP page's store,
     # registry installs and edition servers over the global file, store winning a tie.
     # Another app's server is that app's, never a grant's to copy.
@@ -393,10 +427,10 @@ def _apply_agent_mcp_policy(
     for name, disabled in neutralized.items():
         if name in granted:
             continue  # granted wins — never neutralize a server we just allowed
-        # A neutralize entry must be a COMPLETE server spec (command/args/env
-        # copied from the global mcp.json) with the tools disabled on top.
-        # kiro-cli's agent loader parses strictly: an mcpServers entry without a
-        # command makes it reject the whole agent file, so a bare
+        # A neutralize entry must be a COMPLETE server spec (its launch, a command
+        # with its args/env or a url, copied from the global mcp.json) with the tools
+        # disabled on top. kiro-cli's agent loader parses strictly: an mcpServers
+        # entry that launches nothing makes it reject the whole agent file, so a bare
         # {"disabledTools": [...]} would not "deny the server" — it would
         # silently unregister the agent itself ("Mode not found" at session
         # time, while `agent list`/`validate` still show it, because those use
@@ -404,7 +438,7 @@ def _apply_agent_mcp_policy(
         # kiro-cli treats an agent-file entry as an OVERRIDE of the same-named
         # global entry, so no spec to override means nothing to neutralize.
         base = servers.get(name) or ambient.get(name)
-        if not isinstance(base, dict) or not base.get("command"):
+        if not isinstance(base, dict) or not mcp_entry_names_launch(base):
             continue
         # ``disabled: true`` is honored by kiro-cli natively (verified with a
         # marker-command probe: the process is never launched) and does not trip

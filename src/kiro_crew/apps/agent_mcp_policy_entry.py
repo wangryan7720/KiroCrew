@@ -1,0 +1,126 @@
+"""One agent's entry in an app's ``agent_mcp_policy.json``, read so a damaged one denies.
+
+An app's backend writes ``agent_mcp_policy.json`` into its data directory to say which MCP
+servers each of its agents may reach, and the gateway applies it each time it
+materializes those agents (``bridges_agents._apply_agent_mcp_policy``). An entry is::
+
+    {"servers": {...}, "neutralize": {...}, "neutralizeAmbient": true, "prompt": "..."}
+
+``servers`` grants a server, ``neutralize`` declares one disabled with the tools it
+lists, and ``neutralizeAmbient`` (seam level 25) neutralizes every ambient server, one
+the user's global MCP config gives every agent, that the entry does not grant, so the
+app needs no inventory of the user's servers to deny them. It only removes reach: a
+granted server and a server the agent declares itself stay, and an entry without the
+key is applied exactly as before. It is a restriction, so any value but ``false`` turns
+it on.
+
+A policy the gateway cannot read is never read as granting nothing and denying nothing.
+A file that is there but is not a JSON object (``unreadable_policy``), an ``agents`` map
+that is not an object, or an entry, ``servers`` or ``neutralize`` that is not one, all
+read as :data:`FAIL_CLOSED_ENTRY`: no grant, no prompt, and every ambient server
+neutralized. Each is logged and recorded in the security event log.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any
+
+logger = logging.getLogger("kiro_crew.apps.bridges")
+
+#: The entry key that neutralizes every ambient server the entry does not grant.
+NEUTRALIZE_AMBIENT_KEY = "neutralizeAmbient"
+
+#: Entry keys published after the policy file itself, with the App Kit seam level that
+#: publishes each. A host below a key's level ignores it, so the adoption pin tool counts
+#: a tree that names one at that level (``scripts/adoption_pin.py``).
+POLICY_KEY_LEVELS: Mapping[str, int] = MappingProxyType({NEUTRALIZE_AMBIENT_KEY: 25})
+
+#: The top-level key :func:`unreadable_policy` sets. Underscored, so no app's own key is it.
+_UNREADABLE_KEY = "_unreadable"
+
+#: What an agent whose policy cannot be read gets: no grant and every ambient server
+#: neutralized.
+FAIL_CLOSED_ENTRY: Mapping[str, Any] = MappingProxyType({NEUTRALIZE_AMBIENT_KEY: True})
+
+
+def unreadable_policy() -> dict[str, Any]:
+    """The parsed policy for a file that is there but cannot be read as an object."""
+    return {_UNREADABLE_KEY: True}
+
+
+def record_fail_closed(subject: str, reason: str) -> None:
+    """Log and audit that *subject*'s agents were materialized with no grant.
+
+    One ``app_mcp_policy_unreadable`` denial, written as this materialization's other
+    decisions are (caller ``system``, source ``app_agent_materialization``). Best effort:
+    the denial stands whether or not the row could be written.
+    """
+    logger.warning(
+        "MCP policy for %s cannot be read (%s); no server granted and every ambient "
+        "server neutralized",
+        subject,
+        reason,
+    )
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="system",
+            operation="app_mcp_policy_unreadable",
+            outcome="denied",
+            source="app_agent_materialization",
+            resources=(
+                f"{subject}: agent MCP policy {reason}; no server granted and every "
+                "ambient server neutralized"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - audit must not break materialization
+        logger.debug("SEL audit unavailable for an unreadable MCP policy", exc_info=True)
+
+
+def _damage(policy: Mapping[str, Any], agent_name: str) -> str:
+    """Why *agent_name*'s part of *policy* cannot be read, or ``""``."""
+    agents = policy.get("agents")
+    if not agents:
+        return ""
+    if not isinstance(agents, dict):
+        return "has an agents map that is not an object"
+    entry = agents.get(agent_name)
+    if not entry:
+        return ""
+    if not isinstance(entry, dict):
+        return "has an entry that is not an object"
+    for key in ("servers", "neutralize"):
+        value = entry.get(key)
+        if value and not isinstance(value, dict):
+            return f"has a {key} map that is not an object"
+    return ""
+
+
+def agent_entry(
+    policy: Mapping[str, Any], agent_name: str, *, record: bool = True
+) -> Mapping[str, Any]:
+    """*agent_name*'s entry in the parsed *policy*, or :data:`FAIL_CLOSED_ENTRY`.
+
+    An absent or empty ``agents`` map or entry is ``{}``, as before: the app declares
+    nothing for that agent. A damaged one is the fail-closed entry, recorded here
+    unless *record* is false (a second read of the same entry); a file
+    :func:`unreadable_policy` stands for was recorded where it was read.
+    """
+    if policy.get(_UNREADABLE_KEY) is True:
+        return FAIL_CLOSED_ENTRY
+    damage = _damage(policy, agent_name)
+    if damage:
+        if record:
+            record_fail_closed(f"agent {agent_name!r}", damage)
+        return FAIL_CLOSED_ENTRY
+    agents = policy.get("agents") or {}
+    return agents.get(agent_name) or {}
+
+
+def neutralizes_ambient(entry: Mapping[str, Any]) -> bool:
+    """Whether *entry* asks for every ambient server it does not grant to be neutralized."""
+    return NEUTRALIZE_AMBIENT_KEY in entry and entry[NEUTRALIZE_AMBIENT_KEY] is not False
