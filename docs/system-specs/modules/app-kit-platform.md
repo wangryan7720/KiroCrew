@@ -11303,8 +11303,9 @@ a program that keeps running while the app reads its output, and hands back a
   end; the owner process exiting for any reason closes it too, the kernel's doing. The
   supervisor then ends every member of its own group (SIGTERM, `stop_grace`, SIGKILL),
   each pinned by a pidfd and its membership re-read before the signal
-  (`_terminate_survivors`), and with `--reap-survivors` it ends what the command left in
-  the group once the command exits. The handle's own process signals nothing. On
+  (`_terminate_survivors`), repeating the SIGKILL sweep on every poll until the group is
+  empty (`_kill_stragglers`), and with `--reap-survivors` it ends what the command left
+  in the group once the command exits. The handle's own process signals nothing. On
   Windows the child starts suspended and joins a Job with `KILL_ON_JOB_CLOSE` and no
   `BREAKAWAY_OK` before it is resumed (`platform_compat.open_kill_on_close_job`); a stop
   and the child's own exit terminate the Job, and the owner exiting closes its only
