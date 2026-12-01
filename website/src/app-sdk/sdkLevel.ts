@@ -72,5 +72,10 @@
  * agent and workspace on `open`, the own-slot list and status, a former built-in's
  * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
  * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
+ *
+ * Level 25 adds backend file, process and cron helpers (the atomic write through a
+ * pinned parent, the identity-keyed liveness of a process a record names, and the
+ * cron SDK's fresh list of an app's own jobs with the unreadable-store probe); the
+ * dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 24
+export const APP_SDK_LEVEL = 25

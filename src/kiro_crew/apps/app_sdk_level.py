@@ -115,6 +115,14 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds the file, process and cron helpers the remaining former built-ins took by
+private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
+``pinned_parent_replace_supported``, the atomic write through a pinned parent;
+``current_process_identity`` and ``pid_identity_alive``, the liveness of the process a
+record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
+app's own jobs read fresh from the store, ``raise_if_store_unreadable``, the store's
+unreadable latch, and ``CronStoreUnreadable``, which the backend SDK names too.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25
