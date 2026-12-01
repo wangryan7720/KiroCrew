@@ -61,7 +61,7 @@ def _granted_and_unwrapped(_floor_monkeypatch):
         children, "sandbox", _Rebound(sandbox, sandboxed_spawn_argv_async=_passthrough)
     )
     yield
-    assert not host._LIVE, "a test left a sandboxed child running"
+    assert not host._REGISTRY.live, "a test left a sandboxed child running"
 
 
 def _run(coro):
@@ -233,13 +233,37 @@ def test_the_app_teardown_stops_every_child_it_started() -> None:
         child = await children.start_child(
             APP, _python("import time; time.sleep(120)"), source="app_context", stop_grace=0
         )
-        assert host._LIVE[APP] == {child}
+        assert host.live_children(APP) == (child,)
         left = await host.stop_app_children(APP)
         return left, await child.wait(), child.stop_reason
 
     left, code, reason = _run(scenario())
     assert left == 0 and reason == host.TEARDOWN and code != 0
-    assert APP not in host._LIVE
+    assert host.live_children(APP) == ()
+
+
+def test_a_teardown_during_a_launch_stops_the_child_it_produces(_floor_monkeypatch) -> None:
+    teardowns: list[asyncio.Task[int]] = []
+
+    async def torn_down_meanwhile(argv, mode=None, *, env=None, **_options):
+        # The app is disabled while its start is past the grant and still launching.
+        teardowns.append(asyncio.ensure_future(host.stop_app_children(APP)))
+        await asyncio.sleep(0)
+        return list(argv), dict(env or {}), None
+
+    _floor_monkeypatch.setattr(
+        children, "sandbox", _Rebound(sandbox, sandboxed_spawn_argv_async=torn_down_meanwhile)
+    )
+
+    async def scenario():
+        child = await children.start_child(
+            APP, _python("import time; time.sleep(120)"), source="app_context", stop_grace=0
+        )
+        (teardown,) = teardowns
+        return await teardown, await child.wait(), child.stop_reason
+
+    left, code, reason = _run(scenario())
+    assert left == 0 and reason == host.TEARDOWN and code != 0
 
 
 # The owner process: starts a child for APP with the grant and sandbox stood in for, as

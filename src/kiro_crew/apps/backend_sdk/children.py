@@ -399,7 +399,13 @@ class SandboxedChild:
             platform_compat.close_process_handle(job)
 
     def _start(
-        self, *, merge_stderr: bool, input: bytes | None, line_limit: int, timeout: float | None
+        self,
+        *,
+        merge_stderr: bool,
+        input: bytes | None,
+        line_limit: int,
+        timeout: float | None,
+        teardowns: int,
     ) -> None:
         streams = [("stdout", self._proc.stdout)]
         if not merge_stderr:
@@ -413,7 +419,9 @@ class SandboxedChild:
             self._feeder = asyncio.ensure_future(self._feed(input))
         if timeout is not None:
             self._timer = self._loop.call_later(timeout, self._request_stop, TIMED_OUT)
-        host.register(self._app, self)
+        if not host.register(self._app, self, teardowns):
+            # The app's teardown ran while this child was being started.
+            self._request_stop(TEARDOWN)
         self._watcher = asyncio.ensure_future(self._watch())
 
     async def _feed(self, data: bytes) -> None:
@@ -499,8 +507,14 @@ class SandboxedChild:
                 transport = getattr(self._proc, "_transport", None)
                 if transport is not None:
                     transport.close()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._proc.wait(), _STOP_MARGIN_SECS)
+            if self._reason or exited:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._proc.wait(), _STOP_MARGIN_SECS)
+            else:
+                # The output ended but the child runs on (it closed its pipes, or
+                # writes a file now): it is waited for, as long as it runs, and only a
+                # stop or this process going away ends it.
+                await self._proc.wait()
         finally:
             self._release()
 
@@ -660,6 +674,39 @@ async def _hold_in_job(app_name: str, proc: asyncio.subprocess.Process, source: 
     raise host.refusal(app_name, host.UNSUPPORTED_HOST, source=source)
 
 
+class _PendingStart:
+    """A start past the grant whose child does not exist yet, which a teardown waits for.
+
+    Registered before the launch, so a teardown that runs meanwhile asks it to stop; it
+    hands that request to the child once the launch settles.
+    """
+
+    __slots__ = ("_child", "_reason", "_settled")
+
+    def __init__(self) -> None:
+        self._child: SandboxedChild | None = None
+        self._reason = ""
+        self._settled = asyncio.Event()
+
+    def _request_stop(self, reason: str) -> None:
+        self._reason = self._reason or reason
+        if self._child is not None:
+            self._child._request_stop(reason)
+
+    async def _until_stopped(self) -> bool:
+        try:
+            await asyncio.wait_for(self._settled.wait(), _STOP_MARGIN_SECS)
+        except asyncio.TimeoutError:
+            return False
+        return True if self._child is None else await self._child._until_stopped()
+
+    def _settle(self, child: SandboxedChild | None) -> None:
+        self._child = child
+        if child is not None and self._reason:
+            child._request_stop(self._reason)
+        self._settled.set()
+
+
 async def start_child(
     app_name: str,
     argv: list[str],
@@ -708,46 +755,63 @@ async def start_child(
         raise TypeError("merge_stderr and strip_python_env must be bools")
     work_dir = None if cwd is None else os.fspath(cwd)
 
+    teardowns = host.teardown_count(app_name)
     cause = await asyncio.to_thread(host.denial_cause, app_name)
     if cause is not None:
         raise host.refusal(app_name, cause, source=source)
     if platform_compat.IS_POSIX and not await asyncio.to_thread(_can_stop_a_tree):
         raise host.refusal(app_name, host.UNSUPPORTED_HOST, source=source)
-    await _platform.ensure_context_off_loop()
-    hidden = await spawn._hidden_dirs_off_loop(
-        extra_hidden_dirs, checked_mode, hide_data_home_secrets
-    )
-
-    launch = asyncio.ensure_future(
-        _launch(
-            app_name,
-            args,
-            mode=checked_mode,
-            env=dict(env) if env is not None else spawn.minimal_env(),
-            strip_python_env=strip_python_env,
-            cwd=work_dir,
-            hidden=hidden,
-            merge_stderr=merge_stderr,
-            has_input=input is not None,
-            stop_grace=grace,
-            source=source,
+    pending = _PendingStart()
+    if not host.register(app_name, pending, teardowns):
+        # The app's teardown ran while its grant was being read.
+        raise host.refusal(app_name, host.NOT_ENABLED, source=source)
+    child: SandboxedChild | None = None
+    try:
+        await _platform.ensure_context_off_loop()
+        hidden = await spawn._hidden_dirs_off_loop(
+            extra_hidden_dirs, checked_mode, hide_data_home_secrets
         )
-    )
-    cancelled = await _settled(launch)
-    if cancelled and (launch.cancelled() or launch.exception() is not None):
-        raise asyncio.CancelledError
-    proc, control, job, cleanup = launch.result()
-    child = SandboxedChild(
-        app_name,
-        proc,
-        control=control,
-        job=job,
-        cleanup=cleanup,
-        buffer=_LineBuffer(queue_size),
-        max_output_bytes=byte_limit,
-        stop_grace=grace,
-    )
-    child._start(merge_stderr=merge_stderr, input=input, line_limit=line_limit, timeout=deadline)
+        launch = asyncio.ensure_future(
+            _launch(
+                app_name,
+                args,
+                mode=checked_mode,
+                env=dict(env) if env is not None else spawn.minimal_env(),
+                strip_python_env=strip_python_env,
+                cwd=work_dir,
+                hidden=hidden,
+                merge_stderr=merge_stderr,
+                has_input=input is not None,
+                stop_grace=grace,
+                source=source,
+            )
+        )
+        cancelled = await _settled(launch)
+        if cancelled and (launch.cancelled() or launch.exception() is not None):
+            raise asyncio.CancelledError
+        proc, control, job, cleanup = launch.result()
+        child = SandboxedChild(
+            app_name,
+            proc,
+            control=control,
+            job=job,
+            cleanup=cleanup,
+            buffer=_LineBuffer(queue_size),
+            max_output_bytes=byte_limit,
+            stop_grace=grace,
+        )
+        child._start(
+            merge_stderr=merge_stderr,
+            input=input,
+            line_limit=line_limit,
+            timeout=deadline,
+            teardowns=teardowns,
+        )
+    finally:
+        host.unregister(app_name, pending)
+        pending._settle(child)
+    if child is None:  # pragma: no cover - the launch either raised or produced a child
+        raise RuntimeError("the sandboxed child launch produced no child")
     if cancelled:
         child._request_stop(STOPPED)
         raise asyncio.CancelledError

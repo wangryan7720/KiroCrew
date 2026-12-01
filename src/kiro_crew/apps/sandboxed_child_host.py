@@ -12,11 +12,12 @@ child without loading the spawn stack:
   is read on every start, so a manifest edit or a disable applies to the next one;
 * :class:`SandboxedChildRefused` and its one Security Event Log denial row per refusal,
   in the form the host's own execution admission writes;
-* the per-process registry of live children by app name, which app teardown, uninstall
-  and gateway shutdown stop (:func:`stop_app_children`, :func:`stop_all_children`). A
-  child is also ended by the operating system when the process that started it exits
-  (``apps/backend_sdk/children.py``), so a registry this process never got to stop
-  leaves no orphan.
+* the per-process registry of live children (and of starts still launching) by app
+  name, which app teardown, uninstall and gateway shutdown stop
+  (:func:`stop_app_children`, :func:`stop_all_children`), with a per-app teardown count
+  that refuses a start which raced a teardown. A child is also ended by the operating
+  system when the process that started it exits (``apps/backend_sdk/children.py``), so
+  a registry this process never got to stop leaves no orphan.
 """
 
 from __future__ import annotations
@@ -119,34 +120,67 @@ class _LiveChild(Protocol):
     async def _until_stopped(self) -> bool: ...
 
 
-#: Live children of this process, by the app name they were started for.
-_LIVE: dict[str, set[Any]] = {}
+class _Registry:
+    """This process's live children by app name, and each app's count of teardowns.
+
+    A start reads the count before it asks the grant and registers only while the count
+    is unchanged, and a teardown raises the count before it reads the live set, both in
+    one stretch with no await, so a start that raced a teardown is either seen by it or
+    refused. Cleared as one by the test floor.
+    """
+
+    def __init__(self) -> None:
+        self.live: dict[str, set[Any]] = {}
+        self.teardowns: dict[str, int] = {}
+
+    def clear(self) -> None:
+        self.live.clear()
+        self.teardowns.clear()
+
+
+_REGISTRY = _Registry()
 
 #: ``stop_reason`` of a child ended by its app's teardown or the gateway's shutdown.
 TEARDOWN = "teardown"
 
 
-def register(app_name: str, child: _LiveChild) -> None:
-    _LIVE.setdefault(app_name, set()).add(child)
+def teardown_count(app_name: str) -> int:
+    """How many teardowns *app_name* has been through in this process."""
+    return _REGISTRY.teardowns.get(app_name, 0)
+
+
+def register(app_name: str, child: _LiveChild, teardowns: int) -> bool:
+    """Add *child* while *app_name* has had no teardown since *teardowns* was read."""
+    if teardown_count(app_name) != teardowns:
+        return False
+    _REGISTRY.live.setdefault(app_name, set()).add(child)
+    return True
 
 
 def unregister(app_name: str, child: _LiveChild) -> None:
-    children = _LIVE.get(app_name)
+    children = _REGISTRY.live.get(app_name)
     if children is not None:
         children.discard(child)
         if not children:
-            _LIVE.pop(app_name, None)
+            _REGISTRY.live.pop(app_name, None)
+
+
+def live_children(app_name: str) -> tuple[Any, ...]:
+    return tuple(_REGISTRY.live.get(app_name, ()))
 
 
 async def stop_app_children(app_name: str) -> int:
-    """Stop every live child this process started for *app_name*.
+    """Stop every live child this process started for *app_name*, and refuse new ones.
 
-    Each one's tree is asked to end at once, and the call waits for all of them
-    together, each under its own stop grace plus the reap margin, as its ``stop()``
-    waits. Returns how many did not confirm their tree was gone (``0`` when the app
-    started none). Never raises for a child.
+    The app's teardown count is raised first, so a start already past the grant but
+    not yet registered is refused, and one registered (a launch still in flight) is
+    asked to stop here like a running child. Each tree is asked to end at once, and the
+    call waits for all of them together, each under its own stop grace plus the reap
+    margin, as its ``stop()`` waits. Returns how many did not confirm their tree was
+    gone (``0`` when the app started none). Never raises for a child.
     """
-    children = tuple(_LIVE.get(app_name, ()))
+    _REGISTRY.teardowns[app_name] = teardown_count(app_name) + 1
+    children = live_children(app_name)
     if not children:
         return 0
     for child in children:
@@ -162,7 +196,7 @@ async def stop_app_children(app_name: str) -> int:
 
 async def stop_all_children() -> int:
     """:func:`stop_app_children` for every app with a live child in this process."""
-    names = tuple(_LIVE)
+    names = tuple(_REGISTRY.live)
     if not names:
         return 0
     counts = await asyncio.gather(*(stop_app_children(name) for name in names))

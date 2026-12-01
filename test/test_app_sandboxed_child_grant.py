@@ -371,11 +371,11 @@ class _FakeChild:
 
 
 def test_stopping_an_apps_children_asks_each_and_counts_the_unconfirmed(monkeypatch) -> None:
-    monkeypatch.setattr(sandboxed_child_host, "_LIVE", {})
+    monkeypatch.setattr(sandboxed_child_host, "_REGISTRY", sandboxed_child_host._Registry())
     done, stuck, other = _FakeChild(True), _FakeChild(False), _FakeChild(True)
-    sandboxed_child_host.register(APP, done)
-    sandboxed_child_host.register(APP, stuck)
-    sandboxed_child_host.register("other-app", other)
+    assert sandboxed_child_host.register(APP, done, 0)
+    assert sandboxed_child_host.register(APP, stuck, 0)
+    assert sandboxed_child_host.register("other-app", other, 0)
     assert _run(sandboxed_child_host.stop_app_children(APP)) == 1
     assert done.reasons == stuck.reasons == [sandboxed_child_host.TEARDOWN]
     assert other.reasons == []
@@ -384,7 +384,43 @@ def test_stopping_an_apps_children_asks_each_and_counts_the_unconfirmed(monkeypa
     for child in (done, stuck, other):
         sandboxed_child_host.unregister(APP, child)
         sandboxed_child_host.unregister("other-app", child)
-    assert sandboxed_child_host._LIVE == {}
+    assert sandboxed_child_host._REGISTRY.live == {}
+
+
+def test_a_teardown_refuses_what_registers_after_it_read_the_app(monkeypatch) -> None:
+    monkeypatch.setattr(sandboxed_child_host, "_REGISTRY", sandboxed_child_host._Registry())
+    before = sandboxed_child_host.teardown_count(APP)
+    assert _run(sandboxed_child_host.stop_app_children(APP)) == 0
+    assert sandboxed_child_host.teardown_count(APP) == before + 1
+    assert not sandboxed_child_host.register(APP, _FakeChild(True), before)
+    assert sandboxed_child_host.live_children(APP) == ()
+    assert sandboxed_child_host.register(APP, _FakeChild(True), before + 1)
+
+
+def test_a_start_whose_grant_read_races_a_teardown_is_refused(
+    monkeypatch, denials, prepared
+) -> None:
+    monkeypatch.setattr(sandboxed_child_host, "_REGISTRY", sandboxed_child_host._Registry())
+
+    def granted_while_torn_down(name: str) -> None:
+        sandboxed_child_host._REGISTRY.teardowns[name] = 7
+        return None
+
+    monkeypatch.setattr(
+        children,
+        "host",
+        _Rebound(sandboxed_child_host, denial_cause=granted_while_torn_down),
+    )
+    monkeypatch.setattr(
+        children,
+        "_process_group_supervisor",
+        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+    )
+    with pytest.raises(children.SandboxedChildRefused) as refused:
+        _run(children.start_child(APP, ["tool"], source="app_context"))
+    assert refused.value.reason == sandboxed_child_host.NOT_ENABLED
+    assert prepared == [] and len(denials) == 1
+    assert sandboxed_child_host.live_children(APP) == ()
 
 
 def test_teardown_and_uninstall_report_a_child_that_did_not_stop(monkeypatch) -> None:

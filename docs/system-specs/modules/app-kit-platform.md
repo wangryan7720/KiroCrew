@@ -11318,10 +11318,17 @@ a program that keeps running while the app reads its output, and hands back a
   level-18 note below asked for the ports of the child's tree, and the ruling withheld
   them.
 - *Reaped with its owner.* Every live child is in its process's registry
-  (`sandboxed_child_host._LIVE`) by app name. An in-process app's are stopped by
+  (`sandboxed_child_host._REGISTRY`) by app name, and so is a start that is past the
+  grant and still launching. An in-process app's are stopped by
   `teardown_app_runtime` after the app's own shutdown hooks (and by
   `stop_app_hooks_for_uninstall`), a child that does not confirm its stop being a
   teardown failure, and by the gateway's shutdown (`hooks_integration.on_gateway_shutdown`).
+  A teardown first raises the app's teardown count, and a start reads the count before
+  it asks the grant and registers only while it is unchanged, each in one stretch with
+  no await: a start that raced the teardown is refused (`not_enabled`, one row), and a
+  launch already registered is asked to stop and hands that to the child it produces.
+  A child whose output ends while it runs on is waited for until it exits; only a
+  stop, the timeout, the cap, the teardown or its owner's exit ends it.
   A spawned backend's live in that backend's process, so the gateway's stop of the
   backend ends them through the control pipe or the Job. That is the runtime-ownership
   shape for a process that is not an agent runtime: its one owner holds the only claim,

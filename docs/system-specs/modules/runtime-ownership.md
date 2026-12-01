@@ -469,7 +469,8 @@ On Windows the child is in a `KILL_ON_JOB_CLOSE` Job whose only handle the handl
 handle exposes none. A host where the supervisor cannot pin a member refuses the child
 rather than start one it could only stop by number. The in-process registry
 (`apps/sandboxed_child_host.py`) is for the app's teardown, uninstall and the gateway's
-shutdown, which stop the children with their grace; it is not what keeps them from
+shutdown, which stop the children with their grace and refuse a start that raced them
+(a per-app teardown count read before the grant); it is not what keeps them from
 outliving their owner.
 
 ## A death is a process event

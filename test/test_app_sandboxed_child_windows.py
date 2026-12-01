@@ -20,7 +20,7 @@ import pytest
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import children
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 pytestmark = pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="the Windows Job path")
 
@@ -60,7 +60,7 @@ def _granted_and_unwrapped(_floor_monkeypatch):
         children, "sandbox", _Rebound(sandbox, sandboxed_spawn_argv_async=_passthrough)
     )
     yield
-    assert not host._LIVE, "a test left a sandboxed child running"
+    assert not host._REGISTRY.live, "a test left a sandboxed child running"
 
 
 def _run(coro):
@@ -106,6 +106,41 @@ def test_what_the_child_leaves_behind_is_ended_when_it_exits() -> None:
         timeout=FALLBACK_TIMEOUT_SECS,
         describe=lambda: f"{helper} still runs",
     )
+
+
+def test_a_child_that_closes_its_output_is_waited_for_not_killed(
+    tmp_path: Path, _floor_monkeypatch
+) -> None:
+    # No margin after the output ends: a handle that bounded that wait would end the
+    # child's Job as soon as its pipes closed.
+    _floor_monkeypatch.setattr(children, "_STOP_MARGIN_SECS", 0)
+    alive, go = tmp_path / "alive", tmp_path / "go"
+    script = (
+        "import os, pathlib, sys, time\n"
+        "print('closing', flush=True)\n"
+        "os.close(1)\n"
+        "os.close(2)\n"
+        "time.sleep(0.5)\n"
+        f"pathlib.Path({str(alive)!r}).write_text('yes')\n"
+        f"while not pathlib.Path({str(go)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+        "sys.exit(4)\n"
+    )
+
+    async def scenario():
+        child = await children.start_child(
+            APP, [sys.executable, "-c", script], source="app_context"
+        )
+        first = await child.read_line()
+        await async_wait_until(alive.exists, timeout=FALLBACK_TIMEOUT_SECS)
+        running = child.returncode
+        go.write_text("go")
+        rest = [line async for line in child]
+        return first, rest, running, await child.wait(), child.stop_reason
+
+    first, rest, running, code, reason = _run(scenario())
+    assert first.text == "closing" and rest == []
+    assert running is None and code == 4 and reason == ""
 
 
 _OWNER = """
