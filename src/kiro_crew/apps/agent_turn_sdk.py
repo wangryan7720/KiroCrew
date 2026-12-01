@@ -190,7 +190,7 @@ def _charge_for(request: Any) -> tuple[str, dict[str, Any]]:
     # Call-time imports: this module stays aiohttp-free to import.
     from aiohttp import web
 
-    if not isinstance(request, web.BaseRequest):
+    if not isinstance(request, web.Request):
         raise TypeError("on_behalf_of must be the aiohttp request the app's route is answering")
     from kiro_crew.dashboard.request_priority import owner_start_priority
     from kiro_crew.shared_crew.admission_gate import actor_budget

@@ -47,13 +47,13 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 @pytest.fixture(autouse=True)
-def _never_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+def _never_seed(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The seam is read-only: the policy is seeded by the gateway's first run, never here."""
 
     def _seed() -> bool:
         raise AssertionError("the admission answer must never seed the policy")
 
-    monkeypatch.setattr(admission, "seed_default_policy", _seed)
+    _floor_monkeypatch.setattr(admission, "seed_default_policy", _seed)
 
 
 def _policy(monkeypatch: pytest.MonkeyPatch, policy: Any) -> list[int]:

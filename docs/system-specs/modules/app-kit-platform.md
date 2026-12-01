@@ -8559,7 +8559,7 @@ when it does not acknowledge, and the turn lease is always released, never the
 session. `run_oneshot(prompt, *, label)` is the tool-less pattern
 (`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
 on_behalf_of=request)` (level 25) is that call for a person's click: `_charge_for`
-refuses anything but an aiohttp `web.BaseRequest` with `TypeError` before a session is
+refuses anything but an aiohttp `web.Request` with `TypeError` before a session is
 touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`
 (the person the request's published actor names, the bounded Unknown bucket when it
 names none) and the session opens with
@@ -11064,7 +11064,7 @@ the folder `ctx.data_dir` is under and grants nothing. `ctx.model_list(request)`
 unchanged, to the dashboard's `GET /api/models` and `GET /api/agents/catalog` handlers,
 looked up at call time (`apps/host_lists_sdk.py`), and return their `web.Response` as
 is, a coded 503 for a signed-out or cold harness included; anything but a
-`web.BaseRequest` is `TypeError` before a handler runs. The former built-ins answered
+`web.Request` is `TypeError` before a handler runs. The former built-ins answered
 their own `/models` and `/agents` routes exactly so, by private name. No model id is
 named: the list is the one the model selection path builds
 ([model-selection](../common/model-selection.md)), and the handlers' own rules hold for

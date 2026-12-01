@@ -54,7 +54,7 @@ async def host_list_response(surface: str, request: Any) -> Any:
     from aiohttp import web
 
     handler = _handler(surface)
-    if not isinstance(request, web.BaseRequest):
+    if not isinstance(request, web.Request):
         raise TypeError("a host list is answered for the aiohttp request the app's route holds")
     return await handler(request)
 
