@@ -192,8 +192,11 @@ def _queue_recovery(
     if turn._expansions_off:
         # The same holds for a tap's mentions: the retry keeps them as text.
         _recovery_meta[EXPANSIONS_OFF_META_KEY] = True
-    if turn._text_injected:
+    if turn._text_injected or turn._mention_typed_words is not None:
         # And for text the person did not write: the retry is injected context too.
+        # shortcut: the retry of an @mention whose prompt body is context sends the
+        # words typed beside it as context as well, since a queue entry carries one
+        # mark for its whole text; carry their span if such a retry must attach them.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody

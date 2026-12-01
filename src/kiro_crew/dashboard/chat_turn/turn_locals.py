@@ -80,6 +80,10 @@ class _ChatTurn:
     # The turn's text is not the person's (a gateway prompt), so its whole prompt
     # goes out as injected context (``chat_runner._segment_user_span``).
     _text_injected: "bool"
+    # The words typed beside an @mention whose prompt body is context (a package's
+    # or a project's prompt): the only text of the turn that goes out as the
+    # person's (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
+    _mention_typed_words: "str | None"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
@@ -458,6 +462,7 @@ class _ChatTurn:
         self._attachment_meta = _attachment_meta
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
+        self._mention_typed_words = None
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion

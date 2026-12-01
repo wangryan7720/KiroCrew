@@ -32,6 +32,7 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 
 if TYPE_CHECKING:
@@ -1847,6 +1848,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if _status == "ok":
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded
+            if isinstance(message, SegmentedPrompt):
+                # A package's or a project's prompt body: context, but the typed words.
+                turn._mention_typed_words = "".join(
+                    text for source, text in message.segments if source == SOURCE_USER
+                )
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",

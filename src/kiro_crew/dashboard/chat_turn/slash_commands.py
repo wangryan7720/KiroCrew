@@ -38,6 +38,7 @@ from kiro_crew.dashboard.state import (
     SUBAGENT_SYNTHESIS_PREFIX,
 )
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.prompt_segments import SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
 from kiro_crew.workflows.library import command_ref
@@ -692,6 +693,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
+                    # A package's or a project's prompt body comes back marked as context.
+                    # shortcut: words typed after the name go out as context with it;
+                    # hand the nested turn their span if they must attach a picture.
+                    _text_injected=isinstance(expanded, SegmentedPrompt),
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(

@@ -47,7 +47,7 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -365,6 +365,11 @@ def _resolve_prompt_mention(
     user-visible "Loaded prompt" line the caller is expected to surface, empty
     unless the status is ``ok``.
 
+    A package's or a project's prompt body is context, not the owner's words, so
+    its expansion is a :class:`SegmentedPrompt` whose only user segment is the
+    text typed beside the mention. The owner's own saved prompts expand to plain
+    text, which stands as their request.
+
     Returning the chip rather than appending it is what makes this function safe
     to run in ``asyncio.to_thread``: ``slot.append`` sets an ``asyncio.Event``,
     whose ``set()`` resolves loop-owned futures through the loop's
@@ -459,13 +464,39 @@ def _resolve_prompt_mention(
     content = redact(content)
 
     # Inject SOP as instructions the agent must follow
-    expanded = f"Execute the following instructions:\n\n{content}"
+    instructions = f"Execute the following instructions:\n\n{content}"
     if user_text:
-        expanded += f"\n\n---\nAdditional context from user: {user_text}"
+        instructions += "\n\n---\nAdditional context from user: "
+    expanded = instructions + user_text
+    if match.get("source") != "global":
+        expanded = SegmentedPrompt([(SOURCE_INJECTED, instructions), (SOURCE_USER, user_text)])
 
     # Show the user what happened — handed back for the caller to surface on the
     # loop, since this may be running on a worker thread.
     return expanded, "ok", f"Loaded prompt **@{match['fullName']}** ({len(content):,} chars)"
+
+
+def _context_but_typed_words(prompt: str, typed: str) -> SegmentedPrompt:
+    """*prompt* as context throughout, except *typed*, the words typed beside an @mention.
+
+    ``build_message`` sends a mention's expansion as one user segment that ends
+    with the typed words, marker-neutralized and punctuation-folded as the rest
+    of the turn. Only a user segment that still ends with them in that form keeps
+    them as the person's; anything else goes out as context.
+    """
+    from kiro_crew.context import (  # circular: context -> dashboard.chat
+        _MULTIBYTE_TABLE,
+        _neutralize_structural_markers,
+    )
+
+    sent = _neutralize_structural_markers(typed).translate(_MULTIBYTE_TABLE)
+    segments: list[tuple[str, str]] = []
+    for source, text in segments_of(prompt):
+        if source == SOURCE_USER and sent and text.endswith(sent):
+            segments += [(SOURCE_INJECTED, text[: -len(sent)]), (SOURCE_USER, sent)]
+        else:
+            segments.append((SOURCE_INJECTED, text))
+    return SegmentedPrompt(segments)
 
 
 def _slot_prompt_project(slot: _ChatSlot, project: str | None = None) -> Path | None:
@@ -1198,6 +1229,11 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             # naming the call's model-written title, a Stop hook's reason), so none
             # of it is the person's: a picture it names stays a path.
             full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
+            turn.full_message = full_message
+        elif turn._mention_typed_words is not None:
+            # A package's or a project's prompt body is context: a picture it names
+            # stays a path, and only the words typed beside the mention are the person's.
+            full_message = _context_but_typed_words(full_message, turn._mention_typed_words)
             turn.full_message = full_message
         # The prompt's provenance as build_message marked it; the runner
         # re-applies it under the prefixes added below (chat_runner).
