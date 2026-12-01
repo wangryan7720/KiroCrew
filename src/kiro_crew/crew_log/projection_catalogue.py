@@ -213,7 +213,9 @@ _FOLD_STATE_VERSION_BASE: Final[int] = 4
 #: (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): an app's own entry in the
 #: session of its own chat slot is a fact no fold here interprets and none after it
 #: depends on, so it is passed by as known rather than skipped as unknown, which would
-#: leave the seq gap the ``class`` fold reads as damage.
+#: leave the seq gap the ``class`` fold reads as damage. Hand this object on as it is:
+#: a set rebuilt from it (``frozenset(KNOWN_TYPES)``, a union) holds the declared types
+#: alone, and a reader given that one skips the guest entries again.
 KNOWN_TYPES: Final[frozenset[str]] = GuestAwareTypes(SESSION_ENTRY_TYPES)
 
 

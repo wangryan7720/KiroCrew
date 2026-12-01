@@ -122,6 +122,10 @@ def test_a_guest_type_is_recognized_only_when_well_formed(entry_type, guest):
 
 
 def test_the_session_vocabulary_knows_every_guest_type_and_lists_only_declared_ones():
+    # The object itself, since a set rebuilt from it holds the declared types alone.
+    assert isinstance(crew_log.KNOWN_TYPES, GuestAwareTypes)
+    for name in ("status", "class"):
+        assert crew_log._FOLDS[name].affects is crew_log.KNOWN_TYPES, name
     assert f"app:{APP}/recorded" in crew_log.KNOWN_TYPES
     assert "turn/started" in crew_log.KNOWN_TYPES
     assert "turn/noted" not in crew_log.KNOWN_TYPES
