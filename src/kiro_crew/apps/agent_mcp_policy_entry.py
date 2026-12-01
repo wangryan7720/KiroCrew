@@ -15,10 +15,11 @@ key is applied exactly as before. It is a restriction, so any value but ``false`
 it on.
 
 A policy the gateway cannot read is never read as granting nothing and denying nothing.
-A file that is there but is not a JSON object (``unreadable_policy``), an ``agents`` map
-that is not an object, or an entry, ``servers`` or ``neutralize`` that is not one, all
-read as :data:`FAIL_CLOSED_ENTRY`: no grant, no prompt, and every ambient server
-neutralized. Each is logged and recorded in the security event log.
+A file that is there but is not a JSON object (``unreadable_policy``), and an ``agents``
+map, an agent's entry, or its ``servers`` or ``neutralize`` that is present and is not
+an object (``null`` and ``[]`` included), all read as :data:`FAIL_CLOSED_ENTRY`: no
+grant, no prompt, and every ambient server neutralized. Each is logged and recorded in
+the security event log. Only an absent key declares nothing.
 """
 
 from __future__ import annotations
@@ -82,20 +83,23 @@ def record_fail_closed(subject: str, reason: str) -> None:
 
 
 def _damage(policy: Mapping[str, Any], agent_name: str) -> str:
-    """Why *agent_name*'s part of *policy* cannot be read, or ``""``."""
-    agents = policy.get("agents")
-    if not agents:
+    """Why *agent_name*'s part of *policy* cannot be read, or ``""``.
+
+    A key that is absent declares nothing; one that is present must hold an object,
+    whatever its truth value, so ``null`` and ``[]`` are damage too.
+    """
+    if "agents" not in policy:
         return ""
+    agents = policy["agents"]
     if not isinstance(agents, dict):
         return "has an agents map that is not an object"
-    entry = agents.get(agent_name)
-    if not entry:
+    if agent_name not in agents:
         return ""
+    entry = agents[agent_name]
     if not isinstance(entry, dict):
         return "has an entry that is not an object"
     for key in ("servers", "neutralize"):
-        value = entry.get(key)
-        if value and not isinstance(value, dict):
+        if key in entry and not isinstance(entry[key], dict):
             return f"has a {key} map that is not an object"
     return ""
 
@@ -117,8 +121,7 @@ def agent_entry(
         if record:
             record_fail_closed(f"agent {agent_name!r}", damage)
         return FAIL_CLOSED_ENTRY
-    agents = policy.get("agents") or {}
-    return agents.get(agent_name) or {}
+    return policy.get("agents", {}).get(agent_name, {})
 
 
 def neutralizes_ambient(entry: Mapping[str, Any]) -> bool:

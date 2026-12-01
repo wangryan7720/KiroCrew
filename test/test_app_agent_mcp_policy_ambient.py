@@ -23,6 +23,7 @@ _AMBIENT = {
     "remote-srv": {"url": "https://mcp.example.test/mcp"},
     "own-srv": {"command": "global-own"},
     "placeholder-srv": {"disabledTools": ["t"]},
+    "catalog-srv": {"type": "registry"},
 }
 
 
@@ -70,10 +71,11 @@ def test_every_ungranted_ambient_server_is_neutralized(ambient) -> None:
     servers = out["mcpServers"]
     assert servers["granted-srv"]["command"] == "g"
     assert "disabled" not in servers["granted-srv"]
-    for name in ("other-srv", "remote-srv"):
+    for name in ("other-srv", "remote-srv", "catalog-srv"):
         assert servers[name]["disabled"] is True, name
         assert servers[name]["disabledTools"] == [], name
     assert servers["remote-srv"]["url"] == _AMBIENT["remote-srv"]["url"]
+    assert servers["catalog-srv"]["type"] == "registry"
     # The agent's own declaration is not ambient, and a placeholder launches nothing.
     assert servers["own-srv"] == {"command": "app-own"}
     assert "placeholder-srv" not in servers
@@ -109,9 +111,15 @@ def test_a_url_server_an_explicit_entry_names_is_neutralized_too(ambient) -> Non
     "policy",
     [
         {"agents": ["a"]},
+        {"agents": []},
+        {"agents": None},
         {"agents": {"a": ["granted-srv"]}},
+        {"agents": {"a": None}},
+        {"agents": {"a": []}},
         {"agents": {"a": {"servers": ["granted-srv"]}}},
+        {"agents": {"a": {"servers": None}}},
         {"agents": {"a": {"servers": {"granted-srv": {}}, "neutralize": "everything"}}},
+        {"agents": {"a": {"servers": {"granted-srv": {}}, "neutralize": []}}},
     ],
 )
 def test_a_damaged_policy_grants_nothing_and_neutralizes_everything(ambient, rows, policy) -> None:

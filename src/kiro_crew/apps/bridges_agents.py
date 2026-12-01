@@ -52,7 +52,7 @@ from kiro_crew.config.loader import (
     schedule_materialized_agents_refresh,
 )
 from kiro_crew.file_uri import file_uri_path_text
-from kiro_crew.mcp_cleanup import mcp_entry_is_muted, mcp_entry_names_launch
+from kiro_crew.mcp_cleanup import mcp_entry_installs_server, mcp_entry_is_muted
 from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY
 from kiro_crew.mcp_utils import without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
@@ -427,10 +427,11 @@ def _apply_agent_mcp_policy(
     for name, disabled in neutralized.items():
         if name in granted:
             continue  # granted wins — never neutralize a server we just allowed
-        # A neutralize entry must be a COMPLETE server spec (its launch, a command
-        # with its args/env or a url, copied from the global mcp.json) with the tools
-        # disabled on top. kiro-cli's agent loader parses strictly: an mcpServers
-        # entry that launches nothing makes it reject the whole agent file, so a bare
+        # A neutralize entry must be a COMPLETE server spec (what installs the server:
+        # a command with its args/env, a url, or a registry pointer, copied from the
+        # global mcp.json) with the tools disabled on top. kiro-cli's agent loader
+        # parses strictly: an mcpServers entry that installs nothing makes it reject
+        # the whole agent file, so a bare
         # {"disabledTools": [...]} would not "deny the server" — it would
         # silently unregister the agent itself ("Mode not found" at session
         # time, while `agent list`/`validate` still show it, because those use
@@ -438,7 +439,7 @@ def _apply_agent_mcp_policy(
         # kiro-cli treats an agent-file entry as an OVERRIDE of the same-named
         # global entry, so no spec to override means nothing to neutralize.
         base = servers.get(name) or ambient.get(name)
-        if not isinstance(base, dict) or not mcp_entry_names_launch(base):
+        if not isinstance(base, dict) or not mcp_entry_installs_server(base):
             continue
         # ``disabled: true`` is honored by kiro-cli natively (verified with a
         # marker-command probe: the process is never launched) and does not trip

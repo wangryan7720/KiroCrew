@@ -1649,9 +1649,11 @@ agent's own `mcpServers` does not hold (its template's servers, the app's own
 `<app>:<server>` entries and a materialized managed ref), with the tool list an
 explicit `neutralize` entry gives that server, else none. Each is written as every
 `neutralize` entry is, the server's own launch with `disabled: true`, so it never starts,
-and its `@server` refs leave `tools` and `allowedTools`. A server reached at a `url` is
-neutralized as one started by a `command` is, for an explicit entry too; an entry that
-launches neither (a toggle placeholder) has nothing to override and is skipped.
+and its `@server` refs leave `tools` and `allowedTools`. A server reached at a `url`, and
+a registry pointer (`"type": "registry"`, kept on the override), are neutralized as one
+started by a `command` is, for an explicit entry too (`mcp_entry_installs_server`); an
+entry that installs nothing (a toggle placeholder) has nothing to override and is
+skipped.
 
 It only removes reach: a grant still wins over it, the agent's own servers are never
 touched, and an entry without the key is applied exactly as before. It is a
@@ -1661,9 +1663,9 @@ A policy that cannot be read never reads as "grant nothing, deny nothing". An ab
 file declares nothing, as before. A file that is there but is not a JSON object (not
 UTF-8, not JSON, another type, a read that fails) is read as
 `agent_mcp_policy_entry.unreadable_policy()`, and an `agents` map, an entry, or its
-`servers` or `neutralize` that is present and not an object reads as
-`FAIL_CLOSED_ENTRY` for that agent: no grant, no prompt, and every ambient server
-neutralized. Each is logged and leaves one `app_mcp_policy_unreadable` denial in the
+`servers` or `neutralize` that is present and not an object (`null` and `[]` included;
+only an absent key declares nothing) reads as `FAIL_CLOSED_ENTRY` for that agent: no
+grant, no prompt, and every ambient server neutralized. Each is logged and leaves one `app_mcp_policy_unreadable` denial in the
 Security Event Log (caller `system`, source `app_agent_materialization`), once per read.
 The pin tool counts a tree whose Python names the key at level 25
 (`agent_mcp_policy_entry.POLICY_KEY_LEVELS`), since a host below it ignores the key.
