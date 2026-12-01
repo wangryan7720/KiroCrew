@@ -585,10 +585,18 @@ def _walk(
     A marked unit continues after its mark when it is still the same log, else the read
     starts over. So does an earlier unit that gained one of the app's entries after a
     later unit already gave one, since appending it now would put it out of order.
+
+    The seqs a unit yields must be contiguous from where the walk starts: its mark, or,
+    walked afresh, the first seq its oldest surviving segment names (a front a retention
+    took is not a hole). The store skips a damaged interior line on purpose, and the
+    skipped line may be one of the app's own entries, so a gap refuses the read
+    (``crew_log_unreadable``) rather than hand back a record missing a fact the app was
+    told landed.
     """
     from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.projection_session_log import log_origin
-    from kiro_crew.crew_log.store import ReadCursor
+    from kiro_crew.crew_log.schema import KIND_SESSION
+    from kiro_crew.crew_log.store import ReadCursor, segment_first_seqs
 
     entries: list[SlotLogEntry] = []
     out: list[_UnitMark] = []
@@ -615,9 +623,21 @@ def _walk(
             seq = mark.seq if mark is not None else 0
             resume = mark.resume if mark is not None else None
             own = mark.own if mark is not None else False
+            if mark is not None:
+                expected = seq + 1
+            else:
+                firsts = segment_first_seqs(KIND_SESSION, unit)
+                expected = firsts[0] if firsts else 1
             stopped = False
             with closing(handle.iter_from(seq + 1, resume=resume, cursor=cursor)) as walk:
                 for entry in walk:
+                    if entry.seq != expected:
+                        raise ChatSlotLogError(
+                            CODE_UNREADABLE,
+                            f"the slot's crew log {unit!r} is missing seq {expected}: a "
+                            "damaged line may hold one of this app's entries",
+                        )
+                    expected = entry.seq + 1
                     seq = entry.seq
                     if not (entry.src == src and entry.type.startswith(prefix)):
                         continue

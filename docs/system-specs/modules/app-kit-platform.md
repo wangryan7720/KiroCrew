@@ -11756,7 +11756,13 @@ app's when the live slot under *key* is, or, with none live, when the saved
 conversation's metadata records `app` as `ctx.name`; with no saved conversation at all
 the read is refused too. The walk is strict (`iter_from` with no vocabulary, so a turn
 type a newer build wrote cannot stop it, and its advancing-seq refusal kept), and a
-damaged log is `crew_log_unreadable`. A read stops at `READ_LIMIT` (2,000) entries or the
+damaged log is `crew_log_unreadable`. So is a hole inside a unit: a fresh walk starts at
+the first seq the unit's oldest surviving segment names (`segment_first_seqs`, so a front
+a retention took is not a hole), a continued one right after its mark, and each seq after
+must follow the one before, because the store skips a damaged interior line on purpose and
+that line may be one of the app's own entries. A `write/dropped` marker is not refused:
+the append it accounts for was never answered `landed`, since an append is `landed` only
+when it is read back. A read stops at `READ_LIMIT` (2,000) entries or the
 caller's lower limit (`complete=False`). Its cursor records, per unit, the log's identity
 (`log_origin`), the last seq walked, the walk's resume point and whether the unit gave an
 entry; a read from it continues after each mark and starts over (`restarted`) when a

@@ -450,3 +450,19 @@ def test_a_log_that_cannot_be_read_is_refused_rather_than_read_as_empty(monkeypa
     with pytest.raises(seam.ChatSlotLogError) as exc:
         _read(_State(_Slot()))
     assert exc.value.code == seam.CODE_UNREADABLE
+
+
+def test_a_damaged_line_inside_the_log_refuses_the_read_rather_than_drop_an_entry():
+    """MUTATION-SENSITIVE: the store skips an unreadable interior line on purpose, and the
+    line it skipped may be one of the app's own entries, so a read that went on past the
+    hole would hand back a record missing a fact the app was told landed."""
+    own = (f"app:{APP}/recorded", f"app:{APP}")
+    _unit(entries=(own, own, own))
+    path = CrewLog.open(lg.KIND_SESSION, UNIT).path
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines[2] = "{ this line is not json\n"  # seq 2, mid-file damage
+    path.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(seam.ChatSlotLogError) as exc:
+        _read(_State(_Slot()))
+    assert exc.value.code == seam.CODE_UNREADABLE
+    assert "seq 2" in str(exc.value)
