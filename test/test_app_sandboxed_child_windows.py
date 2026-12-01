@@ -54,9 +54,9 @@ async def _passthrough(argv, mode=None, *, env=None, **_options):
 
 
 @pytest.fixture(autouse=True)
-def _granted_and_unwrapped(monkeypatch):
-    monkeypatch.setattr(children, "host", _Rebound(host, denial_cause=lambda _name: None))
-    monkeypatch.setattr(
+def _granted_and_unwrapped(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(children, "host", _Rebound(host, denial_cause=lambda _name: None))
+    _floor_monkeypatch.setattr(
         children, "sandbox", _Rebound(sandbox, sandboxed_spawn_argv_async=_passthrough)
     )
     yield
@@ -83,7 +83,11 @@ def test_stop_terminates_the_childs_job_and_everything_in_it() -> None:
 
     helper, code, reason = _run(scenario())
     assert reason == children.STOPPED and code is not None and code != 0
-    wait_until(lambda: _gone(helper), timeout=30, describe=lambda: f"{helper} still runs")
+    wait_until(
+        lambda: _gone(helper),
+        timeout=FALLBACK_TIMEOUT_SECS,
+        describe=lambda: f"{helper} still runs",
+    )
 
 
 def test_what_the_child_leaves_behind_is_ended_when_it_exits() -> None:
@@ -97,7 +101,11 @@ def test_what_the_child_leaves_behind_is_ended_when_it_exits() -> None:
 
     helper, lines, code = _run(scenario())
     assert code == 3 and lines == []
-    wait_until(lambda: _gone(helper), timeout=30, describe=lambda: f"{helper} still runs")
+    wait_until(
+        lambda: _gone(helper),
+        timeout=FALLBACK_TIMEOUT_SECS,
+        describe=lambda: f"{helper} still runs",
+    )
 
 
 _OWNER = """
@@ -139,12 +147,20 @@ def test_the_tree_ends_when_the_process_that_started_it_is_killed(tmp_path: Path
     env = {**os.environ, "PYTHONPATH": str(_SRC), "KIROCREW_HOME": str(tmp_path / "home")}
     owner = subprocess.Popen([sys.executable, "-c", script], cwd=tmp_path, env=env)  # noqa: S603
     try:
-        helper = int(wait_until(lambda: pid_file.is_file() and pid_file.read_text(), timeout=60))
+        helper = int(
+            wait_until(
+                lambda: pid_file.is_file() and pid_file.read_text(), timeout=FALLBACK_TIMEOUT_SECS
+            )
+        )
         assert not _gone(helper)
         owner.kill()
-        owner.wait(timeout=30)
-        wait_until(lambda: _gone(helper), timeout=30, describe=lambda: f"{helper} still runs")
+        owner.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        wait_until(
+            lambda: _gone(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} still runs",
+        )
     finally:
         if owner.poll() is None:
             owner.kill()
-            owner.wait(timeout=30)
+            owner.wait(timeout=FALLBACK_TIMEOUT_SECS)

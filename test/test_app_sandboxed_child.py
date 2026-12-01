@@ -24,6 +24,7 @@ import pytest
 from kiro_crew import _process_group_supervisor, sandbox
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import children
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -54,9 +55,9 @@ async def _passthrough(argv, mode=None, *, env=None, **_options):
 
 
 @pytest.fixture(autouse=True)
-def _granted_and_unwrapped(monkeypatch):
-    monkeypatch.setattr(children, "host", _Rebound(host, denial_cause=lambda _name: None))
-    monkeypatch.setattr(
+def _granted_and_unwrapped(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(children, "host", _Rebound(host, denial_cause=lambda _name: None))
+    _floor_monkeypatch.setattr(
         children, "sandbox", _Rebound(sandbox, sandboxed_spawn_argv_async=_passthrough)
     )
     yield
@@ -167,7 +168,7 @@ def test_past_the_output_cap_the_child_is_stopped() -> None:
 def test_stop_ends_the_whole_tree_and_only_it() -> None:
     async def scenario():
         child = await children.start_child(
-            APP, _python(_HELPER.format(code=0)), source="app_context", stop_grace=1
+            APP, _python(_HELPER.format(code=0)), source="app_context", stop_grace=0
         )
         helper = int((await child.read_line()).text)
         assert _alive(helper)
@@ -176,14 +177,19 @@ def test_stop_ends_the_whole_tree_and_only_it() -> None:
 
     helper, code, reason = _run(scenario())
     assert reason == children.STOPPED
-    assert code == 128 + signal.SIGTERM
-    wait_until(lambda: not _alive(helper), timeout=10, describe=lambda: f"{helper} alive")
+    # With no grace the supervisor's SIGKILL can land before the SIGTERM is handled.
+    assert code in (128 + signal.SIGTERM, 128 + signal.SIGKILL)
+    wait_until(
+        lambda: not _alive(helper),
+        timeout=FALLBACK_TIMEOUT_SECS,
+        describe=lambda: f"{helper} alive",
+    )
 
 
 def test_a_timeout_stops_the_child() -> None:
     async def scenario():
         child = await children.start_child(
-            APP, _python("import time; time.sleep(120)"), source="app_context", timeout=0.2
+            APP, _python("import time; time.sleep(120)"), source="app_context", timeout=0
         )
         return await child.wait(), child.stop_reason
 
@@ -194,7 +200,7 @@ def test_a_timeout_stops_the_child() -> None:
 def test_what_the_child_leaves_behind_when_it_exits_is_ended() -> None:
     async def scenario():
         child = await children.start_child(
-            APP, _python(_HELPER.format(code=3)), source="app_context", stop_grace=1
+            APP, _python(_HELPER.format(code=3)), source="app_context", stop_grace=0
         )
         helper = int((await child.read_line()).text)
         await _drain(child)
@@ -202,7 +208,11 @@ def test_what_the_child_leaves_behind_when_it_exits_is_ended() -> None:
 
     helper, code = _run(scenario())
     assert code == 3
-    wait_until(lambda: not _alive(helper), timeout=10, describe=lambda: f"{helper} alive")
+    wait_until(
+        lambda: not _alive(helper),
+        timeout=FALLBACK_TIMEOUT_SECS,
+        describe=lambda: f"{helper} alive",
+    )
 
 
 def test_the_input_is_written_once_and_stderr_can_share_stdout() -> None:
@@ -221,7 +231,7 @@ def test_the_input_is_written_once_and_stderr_can_share_stdout() -> None:
 def test_the_app_teardown_stops_every_child_it_started() -> None:
     async def scenario():
         child = await children.start_child(
-            APP, _python("import time; time.sleep(120)"), source="app_context", stop_grace=1
+            APP, _python("import time; time.sleep(120)"), source="app_context", stop_grace=0
         )
         assert host._LIVE[APP] == {child}
         left = await host.stop_app_children(APP)
@@ -255,7 +265,7 @@ children.sandbox = _Rebound(sandbox, sandboxed_spawn_argv_async=_passthrough)
 
 async def main():
     child = await children.start_child(
-        {app!r}, [sys.executable, "-c", {helper!r}], source="app_backend", stop_grace=1
+        {app!r}, [sys.executable, "-c", {helper!r}], source="app_backend", stop_grace=0
     )
     helper = (await child.read_line()).text
     with open({pid_file!r} + ".tmp", "w") as out:
@@ -273,15 +283,23 @@ def test_the_tree_ends_when_the_process_that_started_it_is_killed(tmp_path: Path
     env = {**os.environ, "PYTHONPATH": str(_SRC), "KIROCREW_HOME": str(tmp_path / "home")}
     owner = subprocess.Popen([sys.executable, "-c", script], cwd=tmp_path, env=env)  # noqa: S603
     try:
-        helper = int(wait_until(lambda: pid_file.is_file() and pid_file.read_text(), timeout=60))
+        helper = int(
+            wait_until(
+                lambda: pid_file.is_file() and pid_file.read_text(), timeout=FALLBACK_TIMEOUT_SECS
+            )
+        )
         assert _alive(helper)
         owner.kill()
-        owner.wait(timeout=30)
-        wait_until(lambda: not _alive(helper), timeout=30, describe=lambda: f"{helper} alive")
+        owner.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        wait_until(
+            lambda: not _alive(helper),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: f"{helper} alive",
+        )
     finally:
         if owner.poll() is None:
             owner.kill()
-            owner.wait(timeout=30)
+            owner.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 def test_the_handle_offers_no_pid_signal_or_port() -> None:
@@ -298,7 +316,7 @@ def test_the_handle_offers_no_pid_signal_or_port() -> None:
     for power in ("pid", "send_signal", "kill", "terminate", "ports", "port", "process"):
         assert not hasattr(child, power), power
     with pytest.raises(AttributeError):
-        child.pid = 1  # type: ignore[attr-defined]
+        child.pid = UNALLOCATABLE_PID  # type: ignore[attr-defined]
 
 
 def test_json_lines_survive_whole_for_a_stream_reader() -> None:
