@@ -123,9 +123,8 @@ gives that request; ``ctx.lifecycle.host_exec_granted``, the owner's enable read
 sandbox-sealed marker; ``ctx.data_home``; ``ctx.model_list`` and ``ctx.agent_roster``,
 the dashboard's own model list and agent roster answered for the app's route;
 ``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
-for a package in the app's own entry-point group; the backend SDK's ``ui_language``,
-``normalize_ui_language_tag`` and ``is_model_picker_id``; and ``KIROCREW_APP_DATA_DIR``
-on the app's own stdio MCP servers, naming its data directory.
+for a package in the app's own entry-point group; and the backend SDK's ``ui_language``,
+``normalize_ui_language_tag`` and ``is_model_picker_id``.
 """
 
 APP_SDK_LEVEL = 25

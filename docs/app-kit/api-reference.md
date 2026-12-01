@@ -3061,8 +3061,7 @@ level 24 extends the [chat slots](#chat-slots-ctxchat_slots) with
 [`ctx.data_home`](#data-home-ctxdata_home),
 [`ctx.model_list` and `ctx.agent_roster`](#model-list-and-agent-roster-ctxmodel_list-ctxagent_roster),
 [`ctx.entry_point_admission`](#plugin-admission-ctxentry_point_admission), the backend
-SDK's `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, and
-`KIROCREW_APP_DATA_DIR` on your app's own stdio MCP servers; each level includes
+SDK's `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`; each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24 and 25 by the backend SDK names of their batches, so an app that needs one

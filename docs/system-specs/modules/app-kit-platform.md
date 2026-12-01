@@ -7609,7 +7609,7 @@ records which module owns which part, so a change lands in its owner.
 | `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` / `_deregister_agents` and `purge_uninstalled_agent_residue` |
 | `bridges_skills.py` | `_register_skills`, `_deregister_skills` and the startup `reconcile_app_skills` |
 | `bridges_crons.py` | The app cron manifest (`load_app_cron_defs`), the manifest digest and the resync of a changed job, `register_app_crons_with_service`, deregistration, and the execution-driven disarm and reconcile passes |
-| `bridges_mcp.py` | Registering an app's MCP servers: `resolve_stdio_command` and its interpreter and launch-target rules, the `kirocrew` host-CLI pin, `KIROCREW_APP_DATA_DIR` on every stdio server (level 25, `_with_app_data_dir_env`: the app's own `app_dir(<app>) / "data"`, replacing a manifest value of that name), the live backend port rewrite of a loopback url (its launch-target anchor is also what adoption's E10 asks of a pinned tree's stdio server), the unresolvable-command and secret-reference warnings, backendless deps provisioning, `_register_mcp_servers` / `_deregister_mcp_servers`, re-registration and scrub, and the legacy shared `mcp.json` scrub |
+| `bridges_mcp.py` | Registering an app's MCP servers: `resolve_stdio_command` and its interpreter and launch-target rules, the `kirocrew` host-CLI pin, the live backend port rewrite of a loopback url (its launch-target anchor is also what adoption's E10 asks of a pinned tree's stdio server), the unresolvable-command and secret-reference warnings, backendless deps provisioning, `_register_mcp_servers` / `_deregister_mcp_servers`, re-registration and scrub, and the legacy shared `mcp.json` scrub |
 | `bridges_register.py` | `register_app` / `deregister_app` with `RegistrationResult`, `refresh_app_agents` and `refresh_app_agents_if_enabled`, the manifest-upgrade prune, the per-app boot reconcile `reconcile_enabled_app_resources(app_name)`, and dropping the session resume pointers an app's conversations held (`discard_app_session_pointers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: sources, mcp_config, agents,
@@ -11085,10 +11085,14 @@ through `record_or_raise`, a denial best effort with the reason. Anything but an
 gateway's own session context uses over the operator's `dashboard.language`, `""` (not
 known, never English) on a raise, and `normalize_ui_language_tag` the one gate a
 request's language hint passes, so no app carries a copy of the shipped-catalog list.
-Registration also names `KIROCREW_APP_DATA_DIR` on every stdio MCP server the app
-declares (`bridges_mcp._with_app_data_dir_env`, §28's `bridges_mcp.py` row): the app's
-own `app_dir(<app>) / "data"`, replacing a manifest value of that name, so a server
-with no context finds its data directory without a private lookup. The pin tool counts
+Vetted for level 25 and left out: naming the app's data directory to its own stdio MCP
+server in a declared `env` entry. The declared env is part of the launch an operator
+approves for the MCP gateway pool (`launch_approval.env_fingerprint`), so a
+gateway-added variable would move the fingerprint of every app stdio server and stop
+each existing approval from matching, and folding it out of the fingerprint or adding
+it after the match is a change to the pool's approval contract, not an App Kit seam.
+The server's own tree sits in `app_dir(<app>)`, beside the `data` folder `ctx.data_dir`
+is. The pin tool counts
 the four new context attributes at level 25 through `_CONTEXT_SEAMS`; the
 `run_oneshot` keyword and the `ctx.lifecycle` method are not counted, as no member of a
 level-2 seam is, so a row whose tree uses one names the level itself
@@ -11478,7 +11482,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
 `ctx.entry_point_admission`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
 `apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
-(`host_exec_granted`), `apps/bridges_mcp.py` (`_with_app_data_dir_env`),
+(`host_exec_granted`),
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
@@ -11493,8 +11497,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
-`test/test_app_context_entry_point_admission.py`,
-`test/test_app_bridges_stdio_data_dir_env.py`, `test/test_audit_sdk.py` and
+`test/test_app_context_entry_point_admission.py`, `test/test_audit_sdk.py` and
 `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 

@@ -76,8 +76,7 @@
  * Level 25 adds backend reads and a one-shot made for a person (the one-shot charged
  * to the person whose request it answers, the sealed owner-enable read, the data home,
  * the dashboard's model list and agent roster, the plugin admission answer for the
- * app's own entry points, the UI language, the model picker's id shape, and the data
- * directory named to the app's own stdio MCP servers); the dashboard gains nothing at
- * that level.
+ * app's own entry points, the UI language and the model picker's id shape); the
+ * dashboard gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 25

@@ -108,28 +108,6 @@ def _pin_host_cli_command(app_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
-#: The variable an app's own stdio MCP server finds its data directory in (seam level
-#: 25), as a spawned backend finds the data home in ``KIROCREW_HOME``.
-APP_DATA_DIR_ENV = "KIROCREW_APP_DATA_DIR"
-
-
-def _with_app_data_dir_env(app_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
-    """*cfg* with :data:`APP_DATA_DIR_ENV` naming *app_name*'s own data directory.
-
-    The folder ``ctx.data_dir`` is (``<data home>/apps/<app>/data``), so a server with
-    no context, or one on a venv without ``kiro_crew``, needs no private lookup to find
-    it. The gateway's value replaces one the manifest declares, so a manifest cannot
-    point its server at another app's folder through it. It names a path and grants
-    nothing: what the server may read or write there is what it could before. An
-    ``env`` that is not a map is left as it is, so the consumer's own refusal of it
-    stays visible.
-    """
-    declared = cfg.get("env")
-    if declared is not None and not isinstance(declared, dict):
-        return cfg
-    return {**cfg, "env": {**(declared or {}), APP_DATA_DIR_ENV: str(app_dir(app_name) / "data")}}
-
-
 def kiro_crew_file() -> str:
     """Path to the running ``kiro_crew`` package's ``__init__``."""
     import kiro_crew
@@ -1110,7 +1088,6 @@ def _register_mcp_servers(
                 # instead of letting the tools go silently missing.
                 if isinstance(cfg, dict):
                     cfg = resolve_stdio_command(cfg, app_root=app_dir(app_name))
-                    cfg = _with_app_data_dir_env(app_name, cfg)
                     _schedule_unresolvable_warning(app_name, server_name, cfg)
                     # This file is consumed by kiro-cli, which applies a declared
                     # env per key — an app manifest naming a PATH fragment would
