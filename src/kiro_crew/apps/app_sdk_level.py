@@ -121,8 +121,8 @@ private name: the backend SDK's ``parent_dir_fd`` on ``atomic_write`` with
 ``pinned_parent_replace_supported``, the atomic write through a pinned parent;
 ``current_process_identity`` and ``pid_identity_alive``, the liveness of the process a
 record names, keyed on its start identity; and, on ``ctx.cron``, ``list_jobs_async``, the
-app's own jobs read fresh from the store, ``raise_if_store_unreadable``, the store's
-unreadable latch, and ``CronStoreUnreadable``, which the backend SDK names too.
+app's own jobs read fresh from the store, and ``raise_if_store_unreadable``, the store's
+unreadable latch, whose class the backend SDK names as ``CronStoreUnreadable``.
 """
 
 APP_SDK_LEVEL = 25

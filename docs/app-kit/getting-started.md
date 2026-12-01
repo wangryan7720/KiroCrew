@@ -381,10 +381,9 @@ re-reads the cron store under its lock, so a pause the owner just made from the 
 the dashboard is seen, which `list_jobs()`'s in-memory snapshot can miss for one timer
 poll, and it lists only your app's own jobs. Then call
 `ctx.cron.raise_if_store_unreadable()` before you conclude there is nothing to change:
-an unreadable `crons.json` loads as an empty list, and this raises
-`ctx.cron.CronStoreUnreadable` (a `ValueError`, also the backend SDK's
-`CronStoreUnreadable`) for it, so report that instead of a no-op. A host below level 25
-has neither method; test with `getattr`.
+an unreadable `crons.json` loads as an empty list, and this raises the backend SDK's
+`CronStoreUnreadable` (a `ValueError`) for it, so report that instead of a no-op. A host
+below level 25 has neither method; test with `getattr`.
 
 The `add_job*` methods accept `approval_mode`, `timeout_secs` and `timeout` at
 create time. Pass `approval_mode="auto"` for an unattended agent job: the

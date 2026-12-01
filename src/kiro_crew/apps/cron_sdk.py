@@ -49,7 +49,6 @@ event loop.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -162,30 +161,8 @@ def app_owner_name(created_by: str | None) -> str:
     return value[len(APP_OWNER_PREFIX) :]
 
 
-class _GatewayClass:
-    """A class attribute that is the gateway's own class, imported when first read.
-
-    Keeps this module's import light while ``ctx.cron.<Name>`` and ``CronSDK.<Name>``
-    are the owner's object itself, not a look-alike, so an ``except`` written against
-    either spelling catches both.
-    """
-
-    def __init__(self, module: str, name: str) -> None:
-        self._module = module
-        self._name = name
-
-    def __get__(self, obj: Any, objtype: Any = None) -> Any:
-        return getattr(importlib.import_module(self._module), self._name)
-
-
 class CronSDK:
     """App-scoped cron job management."""
-
-    #: Raised by the service when the last load of the cron store could not read it
-    #: (``cron_service.store.CronStoreUnreadable``, a ``ValueError``): a write refused
-    #: so the empty in-memory list never overwrites records still on disk, and
-    #: :meth:`raise_if_store_unreadable`'s answer (seam level 25).
-    CronStoreUnreadable = _GatewayClass("kiro_crew.cron_service.store", "CronStoreUnreadable")
 
     def __init__(self, app_name: str, cron_service: Any) -> None:
         self._app_name = app_name
@@ -683,7 +660,7 @@ class CronSDK:
         return [j for j in jobs if getattr(j, "created_by", "") == self._owner_prefix]
 
     def raise_if_store_unreadable(self) -> None:
-        """Raise :attr:`CronStoreUnreadable` when the last store load failed (level 25).
+        """Raise ``backend_sdk.CronStoreUnreadable`` when the last store load failed (level 25).
 
         The service's own latch, read with no I/O, so it is safe on the event loop. An
         unreadable ``crons.json`` loads as an EMPTY job list without raising, so an app

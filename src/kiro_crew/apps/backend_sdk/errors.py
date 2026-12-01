@@ -31,5 +31,5 @@ SpawnError = spawn_sdk.SpawnError
 #: Raised by ``ctx.cron`` when the last load of the cron store could not read it
 #: (``cron_service.store.CronStoreUnreadable``, a ``ValueError``): by
 #: ``raise_if_store_unreadable`` and by a write refused so the empty in-memory list
-#: never overwrites records still on disk. ``ctx.cron.CronStoreUnreadable`` is this class.
+#: never overwrites records still on disk.
 CronStoreUnreadable = cron_store.CronStoreUnreadable

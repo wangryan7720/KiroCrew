@@ -6,8 +6,8 @@ latch (``raise_if_store_unreadable``), because an unreadable ``crons.json`` load
 empty list and would read as "nothing to change". What is pinned: the fresh read is
 the service's own, passes ``include_disabled`` through with the service's default, and
 is held to the app's own jobs; a non-bool is refused before the service is touched;
-the probe is the service's own latch and raises its own class; and that class is one
-object under every spelling an app can name it by.
+the probe is the service's own latch and raises its own class; and the backend SDK
+names that same class for an app's ``except``.
 """
 
 from __future__ import annotations
@@ -84,10 +84,7 @@ def test_the_probe_is_the_services_own_latch() -> None:
     assert service.probes == 1
 
 
-def test_the_error_class_is_one_object_under_every_spelling() -> None:
-    service = _Service()
-    assert CronSDK.CronStoreUnreadable is CronStoreUnreadable
-    assert CronSDK(APP, service).CronStoreUnreadable is CronStoreUnreadable
+def test_the_backend_sdk_names_the_services_own_class() -> None:
     assert FacadeCronStoreUnreadable is CronStoreUnreadable
     assert sdk.CronStoreUnreadable is CronStoreUnreadable
     assert issubclass(CronStoreUnreadable, ValueError)
@@ -108,7 +105,7 @@ def test_an_unreadable_store_lists_empty_and_the_probe_refuses(tmp_path: Path) -
     # The empty list alone cannot tell a corrupt store from an empty one...
     assert _run(sdk_.list_jobs_async(True)) == []
     # ...so the probe after it says which, with the service's own wording.
-    with pytest.raises(sdk_.CronStoreUnreadable, match="Move the unreadable file aside"):
+    with pytest.raises(sdk.CronStoreUnreadable, match="Move the unreadable file aside"):
         sdk_.raise_if_store_unreadable()
     # Nothing was written over the record still on disk.
     assert (tmp_path / "crons.json").read_bytes() == _UNREADABLE
