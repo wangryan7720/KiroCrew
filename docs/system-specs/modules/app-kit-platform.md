@@ -1644,7 +1644,9 @@ An app that keeps its agents away from the user's own MCP servers had to list ea
 them under `neutralize`, which needed the server inventory and a probe of every server
 for its tool names. An agent's entry may instead carry `"neutralizeAmbient": true`:
 `_apply_agent_mcp_policy` then adds a `neutralize` entry for every server of the Kiro
-global `mcp.json` (`_global_mcp_specs`) that the entry does not grant and that the
+global `mcp.json` (`_global_mcp_specs`, read under `config.paths.kiro_home()`, so a
+redirected `KIRO_HOME` such as a pod's is the file read, the one a session loads) that
+the entry does not grant and that the
 agent's own `mcpServers` does not hold (its template's servers, the app's own
 `<app>:<server>` entries and a materialized managed ref), with the tool list an
 explicit `neutralize` entry gives that server, else none. Each is written as every

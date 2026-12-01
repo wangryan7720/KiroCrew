@@ -101,15 +101,19 @@ def _agent_mcp_policy(app_name: str) -> dict[str, Any]:
 
 
 def _global_mcp_specs() -> dict[str, Any]:
-    """Server name -> full spec from the user's global ``~/.kiro/settings/mcp.json``.
+    """Server name -> full spec from kiro-cli's global ``settings/mcp.json``.
+
+    The file under the kiro home (``config.paths.kiro_home``: ``KIRO_HOME`` when it
+    is set, as it is for a pod, else ``~/.kiro``), the one a session loads, so the
+    ambient servers a policy neutralizes are the ones the agent would inherit.
 
     Read-only and best-effort: the file belongs to kiro-cli, and a policy merge
     that cannot read it neutralizes nothing rather than failing app enable.
     """
+    from kiro_crew.config.paths import kiro_home
+
     try:
-        raw = loads_user_json(
-            (Path.home() / ".kiro" / "settings" / "mcp.json").read_text(encoding="utf-8")
-        )
+        raw = loads_user_json((kiro_home() / "settings" / "mcp.json").read_text(encoding="utf-8"))
         specs = raw.get("mcpServers")
         return dict(specs) if isinstance(specs, dict) else {}
     except FileNotFoundError:

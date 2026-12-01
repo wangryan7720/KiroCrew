@@ -163,6 +163,26 @@ def test_an_absent_policy_file_declares_nothing(tmp_path, monkeypatch, rows) -> 
     assert rows == []
 
 
+def test_the_ambient_servers_are_read_from_the_kiro_home_a_session_loads(
+    tmp_path, monkeypatch
+) -> None:
+    redirected = tmp_path / "pod-kiro"
+    (redirected / "settings").mkdir(parents=True)
+    (redirected / "settings" / "mcp.json").write_text(
+        '{"mcpServers": {"pod-only-srv": {"command": "p"}}}', encoding="utf-8"
+    )
+    (tmp_path / "home" / ".kiro" / "settings").mkdir(parents=True)
+    (tmp_path / "home" / ".kiro" / "settings" / "mcp.json").write_text(
+        '{"mcpServers": {"host-only-srv": {"command": "h"}}}', encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KIRO_HOME", str(redirected))
+    assert set(bridges_agents._global_mcp_specs()) == {"pod-only-srv"}
+    out = _apply({"neutralizeAmbient": True})
+    assert out["mcpServers"]["pod-only-srv"]["disabled"] is True
+    assert "host-only-srv" not in out["mcpServers"]
+
+
 def test_the_key_is_published_at_level_twenty_five() -> None:
     from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
