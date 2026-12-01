@@ -1760,7 +1760,11 @@ watch retries it each poll, since gatewayd reads the store on disk at every
 spawn. On
 Linux and macOS gatewayd spawns it inside the one global `standard` sandbox each
 chat's agent runs in, and refuses the share (the server then runs per chat)
-where none can be built; on Windows it runs unsandboxed
+where none can be built. gatewayd runs no platform boot, so before each wrap it
+installs the edition's policy slots through `resolve_context_unbooted`
+(`docs/system-specs/modules/platform-context.md`), and the wrap applies the
+edition's governed tier; an edition that will not compose refuses the share.
+On Windows it runs unsandboxed
 (`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
 rules below are what the store records, and what a pass without `auto` (the
 dashboard's resolution, the app-refresh probe) still applies.

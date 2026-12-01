@@ -139,7 +139,13 @@ def _policy_only(composed: PlatformContext, cfg: "KiroCrewConfig") -> PlatformCo
     return dataclasses.replace(default, **kept)
 
 
-def resolve_context_unbooted() -> PlatformContext:
+#: The context :func:`resolve_context_unbooted` last installed, or ``None``. It is
+#: what tells a recompose apart from a context boot, a test or a ceiling refresh
+#: installed, which a recompose must leave alone.
+_UNBOOTED_INSTALLED: "PlatformContext | None" = None
+
+
+def resolve_context_unbooted(*, recompose: bool = False) -> PlatformContext:
     """The active context for a process that runs no boot, composing it if needed.
 
     For code that reaches the sandbox and redaction chokepoints in a process that is
@@ -157,15 +163,28 @@ def resolve_context_unbooted() -> PlatformContext:
     would refuse raises the same ``PlatformCompositionError``, and nothing is
     installed. Blocking (it loads config and may load the companion): call it off
     the event loop.
+
+    ``recompose=True`` is for a long-lived process that runs no policy refresh (the
+    MCP gateway daemon): when the installed context is one this function installed,
+    it is composed and installed afresh, so a ceiling the administrator tightened
+    since (keystone edit, central-policy cache) binds the next caller. A booted
+    process, a context installed any other way, and the standalone default are
+    returned unchanged. A recompose that fails raises, and the caller refuses; the
+    earlier context is never handed back in its place.
     """
+    global _UNBOOTED_INSTALLED
     try:
-        return current_context()
+        ctx = current_context()
+        if not (recompose and ctx is _UNBOOTED_INSTALLED):
+            return ctx
     except PlatformCompositionError:
         pass
     with _BOOT_LOCK:
         # Another thread may have installed one while this one waited.
         try:
-            return current_context()
+            ctx = current_context()
+            if _BOOTED or not (recompose and ctx is _UNBOOTED_INSTALLED):
+                return ctx
         except PlatformCompositionError:
             pass
         # deferred (not a cycle): the config loader stays off this module's import path.
@@ -174,6 +193,7 @@ def resolve_context_unbooted() -> PlatformContext:
         cfg = KiroCrewConfig.load()
         ctx = _policy_only(_composed_and_checked(cfg), cfg)
         set_context(ctx)
+        _UNBOOTED_INSTALLED = ctx
         return ctx
 
 
@@ -341,9 +361,10 @@ def _checked_companion(
 
 def _reset_boot_state() -> None:
     """Test helper — clear the one-shot boot guard so a test can boot again."""
-    global _BOOTED
+    global _BOOTED, _UNBOOTED_INSTALLED
     with _BOOT_LOCK:
         _BOOTED = False
+        _UNBOOTED_INSTALLED = None
 
 
 def _public_tunnel_provider(cfg: "KiroCrewConfig") -> "TunnelProvider":

@@ -1049,6 +1049,7 @@ async def _sandboxed_backend_argv(
     resolve: such a server does not start, which is the closed side. A
     third-party backend is never started unwrapped where a sandbox applies.
     """
+    from kiro_crew.platform.bootstrap import resolve_context_unbooted
     from kiro_crew.sandbox import cgroup_scope_argv
     from kiro_crew.sandbox_spawn import wrap_argv_async
 
@@ -1074,6 +1075,12 @@ async def _sandboxed_backend_argv(
     dropped = _scrubbed_env_keys(env, forward_ssh)
     argv = _with_chrome_sandbox_off(argv)
     try:
+        # gatewayd runs no boot, and the wrap reads the edition's sandbox and
+        # governance policy from the platform context: compose the policy slots boot
+        # would install (a booted process keeps its own), off the loop. Recomposed
+        # before every wrap because the daemon runs no policy refresh, so a ceiling
+        # tightened since the last wrap binds this one.
+        await asyncio.to_thread(lambda: resolve_context_unbooted(recompose=True))
         wrapped, cleanup = await wrap_argv_async(
             argv,
             mode="standard",

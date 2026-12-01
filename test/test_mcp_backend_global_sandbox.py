@@ -133,6 +133,142 @@ def test_no_sandbox_on_a_host_that_needs_one_refuses_the_share(monkeypatch):
         _run("weather")
 
 
+@pytest.fixture
+def unbooted_enterprise(monkeypatch):
+    """gatewayd's state on an edition host: the enterprise profile, one companion, no boot."""
+    import dataclasses
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PROFILE_ENTERPRISE
+
+    default = bootstrap.build_default_context(KiroCrewConfig(), profile=PROFILE_ENTERPRISE)
+    composed = dataclasses.replace(default)
+    monkeypatch.setenv("KIROCREW_PROFILE", "enterprise")
+    monkeypatch.setattr(bootstrap, "plugin_entry_points", lambda: [object()])
+    monkeypatch.setattr(
+        bootstrap, "discover_companion_context", lambda profile, cfg, **_kwargs: composed
+    )
+    return composed
+
+
+def _governed_wrap(monkeypatch, launcher, seen: list) -> None:
+    """A wrap that reads the governance floor as the real ``wrap_argv`` does, then records."""
+    import kiro_crew.sandbox_spawn as spawn
+    from kiro_crew import sandbox_tiers
+    from kiro_crew.platform.context import current_context
+
+    async def _wrap(argv, **kwargs):
+        sandbox_tiers._governance_sandbox_floor()
+        seen.append(current_context())
+        return ["/launcher", *argv], launcher
+
+    monkeypatch.setattr(spawn, "wrap_argv_async", _wrap)
+    monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: ["scope", *argv])
+
+
+def test_an_unbooted_edition_daemon_shares_under_the_editions_policy(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """gatewayd runs no boot; the wrap still reads the edition's governance, so it shares."""
+    from kiro_crew.platform import bootstrap
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    argv, _cleanup, sandboxed = _run("weather")
+
+    assert sandboxed is True and argv[:2] == ["scope", "/launcher"]
+    assert seen[0].governance is unbooted_enterprise.governance
+    assert seen[0].sandbox is unbooted_enterprise.sandbox
+    # Only the policy slots: none of boot's registrations ran in the daemon.
+    assert bootstrap._BOOTED is False
+
+
+def test_an_edition_that_will_not_compose_still_refuses_the_share(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """Fail-closed: no permissive default stands in; the server runs per chat."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    def _refuse(profile, cfg, **_kwargs):
+        raise PlatformCompositionError("companion refused")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _refuse)
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    with pytest.raises(backend.BackendSandboxRefused, match="companion refused"):
+        _run("weather")
+    assert seen == []
+
+
+def test_each_unbooted_wrap_reads_the_ceiling_composed_now(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """A ceiling tightened after the first wrap binds the next one, not the first one's."""
+    import dataclasses
+
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform import governance as gov
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    _run("weather")
+
+    ceiling = gov.GovernanceCeiling(
+        version=gov.POLICY_VERSION, boot=gov.BootControls(), controls={}
+    )
+    tightened = dataclasses.replace(unbooted_enterprise, governance=ceiling)
+    monkeypatch.setattr(
+        bootstrap, "discover_companion_context", lambda profile, cfg, **_kwargs: tightened
+    )
+    _run("weather")
+
+    assert seen[0].governance is unbooted_enterprise.governance
+    assert seen[1].governance is tightened.governance
+
+
+def test_a_context_installed_elsewhere_is_kept_across_wraps(
+    unbooted_enterprise, monkeypatch, launcher
+):
+    """Only the daemon's own policy-only context is recomposed; nothing else is replaced."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import set_context
+
+    def _no_discovery(profile, cfg, **_kwargs):
+        raise AssertionError("discovery ran for an installed context")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _no_discovery)
+    set_context(unbooted_enterprise)
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+
+    _run("weather")
+    _run("weather")
+
+    assert seen[0] is unbooted_enterprise and seen[1] is unbooted_enterprise
+
+
+def test_a_recompose_that_is_refused_refuses_the_share(unbooted_enterprise, monkeypatch, launcher):
+    """Fail-closed after a success: the earlier context never stands in for a refused one."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    seen: list = []
+    _governed_wrap(monkeypatch, launcher, seen)
+    _run("weather")
+
+    def _refuse(profile, cfg, **_kwargs):
+        raise PlatformCompositionError("companion refused")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _refuse)
+    with pytest.raises(backend.BackendSandboxRefused, match="companion refused"):
+        _run("weather")
+    assert len(seen) == 1
+
+
 def test_a_plain_declared_key_the_launcher_drops_keeps_the_server_per_chat(wraps, launcher):
     with pytest.raises(backend.BackendSandboxRefused, match="AWS_SECRET_ACCESS_KEY"):
         _run("aws-tool", {"AWS_SECRET_ACCESS_KEY": "x"})

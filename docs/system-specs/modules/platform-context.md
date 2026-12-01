@@ -216,7 +216,9 @@ installs the context. `bootstrap_context`:
 Steps 1 to 3 are `_composed_and_checked`, which installs nothing. A process that runs
 no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
 calling the backend SDK's spawn, git hook, scrub or audit names
-([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
+([app-kit-platform](app-kit-platform.md) §40, seam level 21), or the MCP gateway
+daemon wrapping a shared backend in the sandbox (`backend._sandboxed_backend_argv`,
+on a worker thread before each wrap), resolves its context
 through `resolve_context_unbooted()`: an installed context, or the standalone default
 `current_context()` builds, is returned as it is; where `current_context()` refuses
 (a profile other than standalone with nothing installed), the steps-1-to-3 context is
@@ -228,7 +230,12 @@ provider reaches that process.
 Steps 4 and 5 and the STT re-read do not run, so such a process registers no ACP
 backend, narrows nothing and registers no publish provider, and `_BOOTED` stays unset:
 a later `boot_platform` still boots in full. A refused composition raises
-`PlatformCompositionError` and installs nothing.
+`PlatformCompositionError` and installs nothing. The daemon, which runs no policy
+refresh, calls it with `recompose=True`: a policy-only context this function installed
+is composed and installed afresh before each wrap, so a ceiling tightened since (keystone
+edit, central-policy cache) binds the next shared backend; a refused recompose refuses
+the share, and the earlier context is never reused. A booted or otherwise installed
+context is returned unchanged.
 
 ## Profile resolution
 

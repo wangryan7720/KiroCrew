@@ -1723,16 +1723,17 @@ def _prepare_telemetry() -> None:
     """Build this daemon's recorder now, and send its metrics where the edition's go.
 
     gatewayd never boots the platform, so on a non-standalone profile
-    ``current_context()`` raises, and a recorder resolving destinations through it
-    builds local-only: every metric the daemon emits (backend acquire, lazy load,
-    warm pool, its process gauges) stays in the local sink.
+    ``current_context()`` raises until the first shared-backend wrap installs the
+    edition's policy slots (``backend._sandboxed_backend_argv``), and a recorder
+    resolving destinations through it builds local-only: every metric the daemon
+    emits (backend acquire, lazy load, warm pool, its process gauges) stays in the
+    local sink.
 
     The first build runs HERE, before the event loop starts, so the pool gauges
     exist from startup rather than from the first metric call. It composes
     nothing: a consenting host then composes ONLY the edition's telemetry
     provider on a background thread (:func:`_compose_and_apply`), installing no
-    context, so no other ``current_context()`` reader here changes and a slow
-    edition never delays the daemon. An off-consent host composes nothing; if it
+    context, and a slow edition never delays the daemon. An off-consent host composes nothing; if it
     opts in later, the provider's off-loop rebuild composes lazily. Best-effort:
     a failure costs telemetry, never the daemon.
     """
