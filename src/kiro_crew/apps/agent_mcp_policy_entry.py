@@ -109,8 +109,8 @@ def agent_entry(
 ) -> Mapping[str, Any]:
     """*agent_name*'s entry in the parsed *policy*, or :data:`FAIL_CLOSED_ENTRY`.
 
-    An absent or empty ``agents`` map or entry is ``{}``, as before: the app declares
-    nothing for that agent. A damaged one is the fail-closed entry, recorded here
+    An absent ``agents`` key or agent entry, and an empty ``agents`` object, are ``{}``:
+    the app declares nothing for that agent. A damaged one is the fail-closed entry, recorded here
     unless *record* is false (a second read of the same entry); a file
     :func:`unreadable_policy` stands for was recorded where it was read.
     """
