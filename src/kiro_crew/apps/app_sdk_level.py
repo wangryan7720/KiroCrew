@@ -115,6 +115,14 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds the crew log of an app's own chat slots to ``ctx.chat_slots``:
+``append_log_entry`` appends one entry under the app's own ``app:<name>/`` type
+namespace, signed with its name, to the session crew log of a live slot it owns that
+runs on its own session, bounded to one log line and a per-app byte budget, and
+``read_log`` reads back only those entries across the units the slot ran under, with a
+cursor that continues a read. A session's crew log takes the app guest for it, and the
+session folds pass its entries by as known.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25

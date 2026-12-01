@@ -3,8 +3,8 @@
 A session's own ledger updates (``ledger/recorded``, ``radar/recorded``), an outside object's
 state as a producer observed it, a work-board mutation, a published crew webview, an accepted or
 refused dashboard value and a dashboard's instance history, and the change cards and guides the
-agent offered in the conversation -- with the ``*_entry_fits`` checks a caller runs before it
-asks for one of them.
+agent offered in the conversation, and an app's own guest entries in the session of its own chat
+slot -- with the ``*_entry_fits`` checks a caller runs before it asks for one of them.
 """
 
 from __future__ import annotations
@@ -168,6 +168,43 @@ def radar_entry_fits(data: dict[str, Any]) -> bool:
     entry type and src as the append, so the two cannot disagree about what fits.
     """
     return _entry_line_fits("radar/recorded", data, src=_SRC_GATEWAY)
+
+
+def on_app_recorded(session_id: str, app_name: str, action: str, data: dict[str, Any]) -> None:
+    """Append ONE ``app:<app_name>/<action>`` entry, signed ``app:<app_name>``.
+
+    The write half of the chat-slot crew-log seam (``apps/chat_slot_crew_log.py``),
+    which is the one caller and has already proved *session_id* is the own session of
+    a live chat slot *app_name* owns. The type and the ``src`` both come from the one
+    name (``schema.app_guest_type_and_src``), so the entry is always written by the
+    guest whose namespace it carries.
+
+    Written ``ignorable``: no built-in fold interprets an app's entry, and the marker is
+    what lets an older build, whose readers do not yet know the guest namespace, keep
+    folding the session past it. The ordinary ``_write``, like the ledger's, so the
+    entry is ordered against the turn it was recorded inside.
+    """
+    from kiro_crew.crew_log.schema import app_guest_type_and_src
+
+    entry_type, src = app_guest_type_and_src(app_name, action)
+    _write(session_id, entry_type, data, src=src, ignorable=True)
+
+
+def app_entry_fits(app_name: str, action: str, data: dict[str, Any]) -> bool:
+    """Whether *data* would fit one ``app:<app_name>/<action>`` entry.
+
+    The same serializer, type and ``src`` as :func:`on_app_recorded`'s append, so the
+    two cannot disagree about what fits. ``False`` for a name or action the append
+    would refuse, since such an entry can never land.
+    """
+    from kiro_crew.crew_log.errors import CrewLogError
+    from kiro_crew.crew_log.schema import app_guest_type_and_src
+
+    try:
+        entry_type, src = app_guest_type_and_src(app_name, action)
+    except CrewLogError:
+        return False
+    return _entry_line_fits(entry_type, data, src=src, ignorable=True)
 
 
 def work_entry_fits(data: dict[str, Any]) -> bool:
