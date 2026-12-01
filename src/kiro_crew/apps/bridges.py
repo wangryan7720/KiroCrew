@@ -245,6 +245,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         skill_live_loaders,
     )
     from kiro_crew.apps import deps_boot as _deps_boot_module  # noqa: F401
+    from kiro_crew.apps.agent_mcp_policy_entry import (  # noqa: F401
+        agent_entry,
+        neutralizes_ambient,
+        record_fail_closed,
+        unreadable_policy,
+    )
     from kiro_crew.apps.agent_template_values import (  # noqa: F401
         HOST_PLACEHOLDERS,
         host_placeholder_values,
@@ -321,6 +327,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         ConversationLog,
     )
     from kiro_crew.mcp_cleanup import (  # noqa: F401
+        mcp_entry_installs_server,
         mcp_entry_is_muted,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
