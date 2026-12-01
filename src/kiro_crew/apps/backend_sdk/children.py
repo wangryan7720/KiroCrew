@@ -452,7 +452,7 @@ class SandboxedChild:
                 if self._read_bytes > self._limit_bytes:
                     self._request_stop(OUTPUT_LIMIT)
                     delivering = False
-                if not delivering:
+                if not delivering or self._reason in (OUTPUT_LIMIT, REDACTION_FAILED):
                     continue  # drained and dropped, so the pipe reaches its end
                 try:
                     lines = await asyncio.to_thread(cutter.feed, chunk)
@@ -519,6 +519,10 @@ class SandboxedChild:
             self._release()
 
     def _release(self) -> None:
+        transport = getattr(self._proc, "_transport", None)
+        if transport is not None and self._proc.returncode is not None:
+            # A pipe left unread (a reader that failed) keeps the transport open.
+            transport.close()
         if self._timer is not None:
             self._timer.cancel()
         self._close_control()
