@@ -1666,7 +1666,9 @@ file declares nothing, as before. A file that is there but is not a JSON object 
 UTF-8, not JSON, another type, a read that fails) is read as
 `agent_mcp_policy_entry.unreadable_policy()`, and an `agents` map, an entry, or its
 `servers` or `neutralize` that is present and not an object (`null` and `[]` included;
-only an absent key declares nothing) reads as `FAIL_CLOSED_ENTRY` for that agent: no
+only an absent key declares nothing), and a grant under `servers` that is not an object
+(a grant exempts its server from `neutralizeAmbient`), reads as `FAIL_CLOSED_ENTRY` for
+that agent: no
 grant, no prompt, and every ambient server neutralized. Each is logged and leaves one `app_mcp_policy_unreadable` denial in the
 Security Event Log (caller `system`, source `app_agent_materialization`), once per read.
 The pin tool counts a tree whose Python names the key at level 25

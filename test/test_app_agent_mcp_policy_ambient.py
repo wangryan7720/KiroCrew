@@ -120,6 +120,8 @@ def test_a_url_server_an_explicit_entry_names_is_neutralized_too(ambient) -> Non
         {"agents": {"a": {"servers": None}}},
         {"agents": {"a": {"servers": {"granted-srv": {}}, "neutralize": "everything"}}},
         {"agents": {"a": {"servers": {"granted-srv": {}}, "neutralize": []}}},
+        {"agents": {"a": {"neutralizeAmbient": True, "servers": {"granted-srv": None}}}},
+        {"agents": {"a": {"servers": {"granted-srv": {}, "other-srv": "yes"}}}},
     ],
 )
 def test_a_damaged_policy_grants_nothing_and_neutralizes_everything(ambient, rows, policy) -> None:

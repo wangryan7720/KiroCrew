@@ -17,7 +17,8 @@ it on.
 A policy the gateway cannot read is never read as granting nothing and denying nothing.
 A file that is there but is not a JSON object (``unreadable_policy``), and an ``agents``
 map, an agent's entry, or its ``servers`` or ``neutralize`` that is present and is not
-an object (``null`` and ``[]`` included), all read as :data:`FAIL_CLOSED_ENTRY`: no
+an object (``null`` and ``[]`` included), and a grant under ``servers`` that is not an
+object, all read as :data:`FAIL_CLOSED_ENTRY`: no
 grant, no prompt, and every ambient server neutralized. Each is logged and recorded in
 the security event log. Only an absent key declares nothing.
 """
@@ -101,6 +102,10 @@ def _damage(policy: Mapping[str, Any], agent_name: str) -> str:
     for key in ("servers", "neutralize"):
         if key in entry and not isinstance(entry[key], dict):
             return f"has a {key} map that is not an object"
+    # A grant exempts its server from ``neutralizeAmbient``, so one the merge cannot
+    # apply would leave that server neither granted nor neutralized.
+    if any(not isinstance(grant, dict) for grant in entry.get("servers", {}).values()):
+        return "has a server grant that is not an object"
     return ""
 
 

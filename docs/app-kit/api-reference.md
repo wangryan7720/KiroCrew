@@ -2425,7 +2425,7 @@ person's global MCP config that `servers` does not name, so you need no list of 
 servers; a list under `neutralize` is still used for its server. It never takes away a
 server you grant or one your agent declares itself, and any value but `false` turns it
 on. A file that is there but cannot be read, or an `agents`, entry, `servers` or
-`neutralize` value that is present and not an object (`null` and `[]` included), gives the
+`neutralize` value, or a grant under `servers`, that is present and not an object (`null` and `[]` included), gives the
 agent no server and switches off every one it could inherit; leave a key out to declare
 nothing. A Gateway below level 25
 ignores `neutralizeAmbient`, so check `ctx.sdk_level` and list the servers under
