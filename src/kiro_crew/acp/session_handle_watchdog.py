@@ -10,10 +10,10 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_agent``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
-``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
+``_parked_total``, ``_stalled_prompt_id``, ``_watchdog``, ``_working_logged_ts``.
 
-Instance fields read: ``_runtime``, ``_session_id``, ``_tool_output_seen``,
-``_turn_done``, ``last_prompt_stats``.
+Instance fields read: ``_cancel_grace_secs``, ``_runtime``, ``_session_id``,
+``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -44,11 +44,13 @@ from kiro_crew.acp.liveness import (
     consult_offloaded,
 )
 from kiro_crew.acp.tool_silence import EVIDENCE_SILENCE_TIMER
+from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     PROGRESS_SOURCE_PROCESS_EVIDENCE,
     STATUS_ORIGIN_LIVENESS_ORACLE,
     STATUS_PHASE_WAITING,
+    STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     WAIT_REASON_INPUT,
     AcpEvent,
@@ -654,6 +656,15 @@ async def _end_stalled_tool(
     stall was one (RFC §14.6). ``stalled`` is the call that ran out when it is
     not the judged one (a per-call silence timer names its own call); the event
     then names it, and a shell tree is cleaned only when that call is a shell.
+
+    ``_stalled_prompt_id`` is the stalled ``session/prompt``, set by the
+    dispatch loop. Its answer is the only boundary between this turn's late
+    frames and the next turn's, so the end waits the cancel grace for it, as a
+    Stop does; the frames read on the way
+    go back on the queue for the next turn's pre-turn drain. A prompt the
+    engine leaves unanswered still holds the session, so the turn then ends on
+    ``STOP_REASON_STALE_RECOVER``, whose recovery resets the session instead
+    of continuing on it.
     """
     tool = stalled if stalled is not None else self._inflight_tool
     logger.warning(
@@ -702,7 +713,32 @@ async def _end_stalled_tool(
             runtime_pid,
         )
 
+    answered = True
+    req_id, self._stalled_prompt_id = self._stalled_prompt_id, None
+    if req_id is not None:
+        try:
+            await self._wait_for_response(req_id, timeout=self._cancel_grace_secs)
+        except AcpTimeoutError:
+            answered = False
+        except AcpProcessDied:
+            raise
+        except AcpError:
+            # An error answer closes the prompt as well as a stopReason does.
+            pass
     self._turn_done.set()
+    if not answered:
+        logger.warning(
+            "Tool stall on session %s: cancel unanswered after %.1fs grace — "
+            "signalling auto-recovery",
+            self._session_id,
+            self._cancel_grace_secs,
+        )
+        yield AcpEvent(
+            kind=EVENT_COMPLETE,
+            stop_reason=STOP_REASON_STALE_RECOVER,
+            usage=self.last_prompt_stats.to_turn_usage(),
+        )
+        return
     yield AcpEvent(
         kind=EVENT_COMPLETE,
         stop_reason=STOP_REASON_TOOL_STALL,
