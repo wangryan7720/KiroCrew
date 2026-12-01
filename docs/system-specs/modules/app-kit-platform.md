@@ -11756,18 +11756,33 @@ app's when the live slot under *key* is, or, with none live, when the saved
 conversation's metadata records `app` as `ctx.name`; with no saved conversation at all
 the read is refused too. The walk is strict (`iter_from` with no vocabulary, so a turn
 type a newer build wrote cannot stop it, and its advancing-seq refusal kept), and a
-damaged log is `crew_log_unreadable`. So is a hole inside a unit: a fresh walk starts at
-the first seq the unit's oldest surviving segment names (`segment_first_seqs`, so a front
-a retention took is not a hole), a continued one right after its mark, and each seq after
-must follow the one before, because the store skips a damaged interior line on purpose and
-that line may be one of the app's own entries. A `write/dropped` marker is not refused:
-the append it accounts for was never answered `landed`, since an append is `landed` only
-when it is read back. A read stops at `READ_LIMIT` (2,000) entries or the
+damaged log is `crew_log_unreadable`. So is damage the store steps over in silence,
+because the record it skips may be one of the app's own entries: a hole in a unit's seqs
+(a fresh walk starts at the first seq the oldest surviving segment names,
+`segment_first_seqs`, so a front a retention took is not a hole; a continued one right
+after its mark), and any framed record the walk did not yield that is not a readable
+entry. The walk's span is told of every framed record before it is decoded
+(`ReadCursor.span`, a `ConsumedSpan`), so the seam's `_FrameWatch` holds the last one and
+decodes it again only when it was not yielded: an over-cap, blank or undecodable
+terminated record refuses, which catches a damaged LAST record and one whose seq the next
+append reused (the store numbers an append from the last record it can read), and an
+unterminated last record does not, since that is an append that never committed. A
+`write/dropped` marker is not refused: the append it accounts for was never answered
+`landed`, since an append is `landed` only when it is read back. A read stops at `READ_LIMIT` (2,000) entries or the
 caller's lower limit (`complete=False`). Its cursor records, per unit, the log's identity
-(`log_origin`), the last seq walked, the walk's resume point and whether the unit gave an
-entry; a read from it continues after each mark and starts over (`restarted`) when a
-walked unit is gone or out of place, its identity changed, its tail is below the mark, or
-an earlier unit gives an entry after a later one already did. The app folds the entries
+(`log_origin`), its settled cut count (`CrewLog.cuts`), the last seq walked, the walk's
+resume point and whether the unit gave an entry; a read from it continues after each mark
+only while those still prove the walked records are the same bytes, and starts over
+(`restarted`) when a walked unit is gone or out of place, its identity or cut count
+changed or cannot be read, its tail is below the mark, or an earlier unit gives an entry
+after a later one already did. A cut is the one change the store makes to committed
+records (a resume's repair drops an orphan chunk group and numbers its closers from the
+cut), so after one the seqs past a mark can be new records at reused numbers, which a
+seq comparison cannot see. A cut landing while a unit is walked restarts the walk, and a
+second one in the same read is `crew_log_unreadable`. The append's read back is held to
+the same proof: when the cut count before the append and after the wait differ or cannot
+be read, it answers `landed=False` rather than search past a seq the cut may have
+renumbered. The app folds the entries
 itself: no app fold is registered with the crew log, no memo is kept for it and nothing
 of it is written under the crew-log root. Every refusal of a slot that is not the app's,
 of a foreign session or log, and of the spent budget writes one

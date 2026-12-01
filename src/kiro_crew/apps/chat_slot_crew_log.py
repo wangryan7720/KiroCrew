@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.apps.chat_slot_controls import FOREIGN_SESSION_DENIED
 from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+from kiro_crew.crew_log.store import ConsumedSpan
 
 if TYPE_CHECKING:
     from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
@@ -149,6 +150,10 @@ class _UnitMark:
     seq: int
     resume: Any
     own: bool
+    #: The unit's settled cut count when it was walked (``CrewLog.cuts``), the proof that
+    #: the records through *seq* are still the bytes that were read; ``None`` proves
+    #: nothing, so a read from this mark starts over.
+    cuts: int | None = None
 
 
 @dataclass(frozen=True)
@@ -394,7 +399,7 @@ def _append_blocking(
                 f"this app's crew log budget is spent; try again in {wait:.1f}s",
                 retry_after=wait,
             )
-        before = _tail_seq(unit)
+        before = _tail(unit)
         if before is None:
             _refund_budget(app, charge)
             raise ChatSlotLogError(CODE_UNREADABLE, "the slot's crew log could not be read")
@@ -408,7 +413,14 @@ def _append_blocking(
                 APPEND_FLUSH_SECONDS,
             )
             return SlotLogAppend(landed=False)
-        readable, found = _read_back(unit, before, entry_type, src, data)
+        after = _tail(unit)
+        if after is None or before[1] is None or after[1] != before[1]:
+            # The read back looks for the entry by seq after the tail it saw, and a cut
+            # in between (a resume's repair) renumbers the records from the cut, so the
+            # entry can sit at a seq the search would step over. Nothing is claimed
+            # either way: the entry may or may not have landed.
+            return SlotLogAppend(landed=False)
+        readable, found = _read_back(unit, before[0], entry_type, src, data)
         if found is not None:
             return SlotLogAppend(landed=True, entry=found)
         if not readable:
@@ -453,14 +465,20 @@ def _open(unit: str) -> Any:
     return _host("kiro_crew.crew_log.projection_session_log", "open_session_log")(unit)
 
 
-def _tail_seq(unit: str) -> int | None:
-    """The newest seq of *unit*'s log, 0 for none, ``None`` when it cannot be read."""
+def _tail(unit: str) -> tuple[int, int | None] | None:
+    """*unit*'s newest seq and settled cut count, ``None`` when its log cannot be read.
+
+    The seq is ``0`` and the count ``None`` for a unit with no log; a count of ``None``
+    proves nothing about the records below the seq.
+    """
     try:
         handle = _open(unit)
+        if handle is None:
+            return 0, None
+        return int(getattr(handle, "last_seq", 0) or 0), handle.cuts()
     except Exception:  # noqa: BLE001 - unreadable is its own answer
         logger.debug("crew log seam: could not open unit %s", unit, exc_info=True)
         return None
-    return 0 if handle is None else int(getattr(handle, "last_seq", 0) or 0)
 
 
 def _read_back(
@@ -560,7 +578,13 @@ def _read_blocking(
         entries, out, complete = _walk(units, marks, src, prefix, limit)
     except _Restart:
         restarted = True
-        entries, out, complete = _walk(units, (), src, prefix, limit)
+        try:
+            entries, out, complete = _walk(units, (), src, prefix, limit)
+        except _Restart as exc:
+            # Only a cut landing during the walk restarts a walk with no marks.
+            raise ChatSlotLogError(
+                CODE_UNREADABLE, "the slot's crew log was cut while it was read; read it again"
+            ) from exc
     return SlotLogRead(
         entries=tuple(entries),
         cursor=SlotLogCursor(app=app, key=key, marks=tuple(out)),
@@ -582,16 +606,22 @@ def _walk(
 ) -> tuple[list[SlotLogEntry], list[_UnitMark], bool]:
     """Walk *units* from *marks* on, collecting the entries signed *src* under *prefix*.
 
-    A marked unit continues after its mark when it is still the same log, else the read
-    starts over. So does an earlier unit that gained one of the app's entries after a
-    later unit already gave one, since appending it now would put it out of order.
+    A marked unit continues after its mark only while the records through it are proved
+    to be the bytes that were read: the same log (``log_origin``), not shorter than the
+    mark, and the same settled cut count (``CrewLog.cuts``). A cut is the one thing the
+    store does to a committed record (a resume's repair drops an orphan chunk group and
+    numbers its closers from the cut), so after one the seqs past a cursor can be new
+    records at reused numbers. Anything else, a count that cannot be read included,
+    starts the read over. So does an earlier unit that gained one of the app's entries
+    after a later unit already gave one, since appending it now would put it out of
+    order, and so does a cut landing while a unit is walked.
 
-    The seqs a unit yields must be contiguous from where the walk starts: its mark, or,
-    walked afresh, the first seq its oldest surviving segment names (a front a retention
-    took is not a hole). The store skips a damaged interior line on purpose, and the
-    skipped line may be one of the app's own entries, so a gap refuses the read
-    (``crew_log_unreadable``) rather than hand back a record missing a fact the app was
-    told landed.
+    Damage refuses the read (``crew_log_unreadable``) instead of being stepped over,
+    because the record the store skips may be one of the app's own entries: a framed
+    record that is not a readable entry (:class:`_FrameWatch`, which sees a damaged LAST
+    record too, and one whose seq the next append reused), and a hole in the seqs, which
+    must run on from the mark, or, walked afresh, from the first seq the oldest surviving
+    segment names (a front a retention took is not a hole).
     """
     from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.projection_session_log import log_origin
@@ -612,14 +642,16 @@ def _walk(
                     raise _Restart()
                 out.append(_UnitMark(unit, None, 0, None, False))
                 continue
+            cuts = handle.cuts()
             origin = log_origin(handle)
             if mark is not None and (
                 mark.origin is None
                 or origin != mark.origin
+                or mark.cuts is None
+                or cuts != mark.cuts
                 or int(getattr(handle, "last_seq", 0) or 0) < mark.seq
             ):
                 raise _Restart()
-            cursor = ReadCursor()
             seq = mark.seq if mark is not None else 0
             resume = mark.resume if mark is not None else None
             own = mark.own if mark is not None else False
@@ -628,15 +660,15 @@ def _walk(
             else:
                 firsts = segment_first_seqs(KIND_SESSION, unit)
                 expected = firsts[0] if firsts else 1
+            watch = _FrameWatch()
+            cursor = ReadCursor(span=watch)
             stopped = False
             with closing(handle.iter_from(seq + 1, resume=resume, cursor=cursor)) as walk:
                 for entry in walk:
+                    if cursor.at is not None:
+                        watch.yielded(cursor.at.segment, cursor.at.offset)
                     if entry.seq != expected:
-                        raise ChatSlotLogError(
-                            CODE_UNREADABLE,
-                            f"the slot's crew log {unit!r} is missing seq {expected}: a "
-                            "damaged line may hold one of this app's entries",
-                        )
+                        raise _damaged(unit, f"is missing seq {expected}")
                     expected = entry.seq + 1
                     seq = entry.seq
                     if not (entry.src == src and entry.type.startswith(prefix)):
@@ -648,7 +680,13 @@ def _walk(
                     if len(entries) >= limit:
                         stopped = True
                         break
-            out.append(_UnitMark(unit, origin, seq, cursor.at or resume, own))
+            if not stopped:
+                watch.settle()
+            if watch.damaged is not None:
+                raise _damaged(unit, f"holds a damaged record at byte {watch.damaged}")
+            if handle.cuts() != cuts:
+                raise _Restart()
+            out.append(_UnitMark(unit, origin, seq, cursor.at or resume, own, cuts))
             if stopped:
                 return entries, out, False
         except _Restart:
@@ -658,3 +696,67 @@ def _walk(
                 CODE_UNREADABLE, f"the slot's crew log {unit!r} could not be read"
             ) from exc
     return entries, out, True
+
+
+def _damaged(unit: str, what: str) -> ChatSlotLogError:
+    return ChatSlotLogError(
+        CODE_UNREADABLE,
+        f"the slot's crew log {unit!r} {what}: it may have held one of this app's entries",
+    )
+
+
+class _FrameWatch(ConsumedSpan):
+    """Every record a walk frames, checked to be a readable entry unless it was yielded.
+
+    The store tells a walk's span about each record it frames, skipped ones included,
+    BEFORE it decodes it, and a malformed one is then passed over in silence. So a record
+    framed and not yielded before the next one is framed (or the walk ends) was either
+    walked below the start seq, which decodes, or skipped as damage, which does not.
+    Holding one record at a time keeps this O(1) in memory however long the log, and only
+    the records the walk did not yield are decoded a second time. Nothing is hashed: the
+    span's own digest is a savepoint's concern, not a read's.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending: tuple[str, int, bytes | None] | None = None
+        #: The byte offset of the first damaged record, or ``None``.
+        self.damaged: int | None = None
+
+    def tap(self, segment: str, start: int, end: int, frame: bytes | None) -> None:
+        self.settle()
+        if start == 0:
+            return  # a segment's header line, which the walk reads apart
+        self._pending = (segment, start, frame)
+
+    def yielded(self, segment: str, offset: int) -> None:
+        """The walk yielded the entry whose record begins at *offset* of *segment*."""
+        pending = self._pending
+        if pending is not None and pending[0] == segment and pending[1] == offset:
+            self._pending = None
+
+    def settle(self) -> None:
+        """Judge the record framed last, which the walk did not yield."""
+        pending, self._pending = self._pending, None
+        if pending is not None and self.damaged is None and _frame_is_damage(pending[2]):
+            self.damaged = pending[1]
+
+
+def _frame_is_damage(frame: bytes | None) -> bool:
+    """Whether a framed record is damage: one no writer of this store produced.
+
+    A record over the line cap (``None``) and a terminated one that is blank or does not
+    decode to an entry are. An UNTERMINATED one is not: it can only be the last, and it is
+    an append that never committed (its writer had not returned), which the store cuts as
+    a torn tail; an append that committed has its newline.
+    """
+    if frame is None:
+        return True
+    if not frame.endswith(b"\n"):
+        return False
+    from kiro_crew.crew_log.schema import Entry
+    from kiro_crew.crew_log.store_segment_reads import _parses_to_object
+
+    stripped = frame.strip()
+    parsed = _parses_to_object(stripped) if stripped else None
+    return parsed is None or Entry.from_dict(parsed) is None

@@ -13,6 +13,7 @@ budget.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from types import SimpleNamespace
 from typing import Any
 
@@ -466,3 +467,106 @@ def test_a_damaged_line_inside_the_log_refuses_the_read_rather_than_drop_an_entr
         _read(_State(_Slot()))
     assert exc.value.code == seam.CODE_UNREADABLE
     assert "seq 2" in str(exc.value)
+
+
+# ── damage and cuts the store steps over in silence ─────────────────────────
+
+
+def _damage_line(index: int) -> None:
+    """Make line *index* of the unit's log (0 is the header) unreadable, newline kept."""
+    path = CrewLog.open(lg.KIND_SESSION, UNIT).path
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines[index] = "{ this line is not json\n"
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def _append_own(data: dict[str, Any]) -> None:
+    handle = CrewLog.open(lg.KIND_SESSION, UNIT)
+    try:
+        handle.append(f"app:{APP}/recorded", data, src=f"app:{APP}", ignorable=True)
+    finally:
+        handle.release_ownership()
+
+
+def test_a_damaged_final_record_refuses_the_read_rather_than_answer_complete():
+    """MUTATION-SENSITIVE: no later entry shows a gap after a damaged LAST record, so a
+    read that judged damage by seq gaps alone answered the record short and complete."""
+    own = (f"app:{APP}/recorded", f"app:{APP}")
+    _unit(entries=(own, own))
+    _damage_line(2)
+    with pytest.raises(seam.ChatSlotLogError) as exc:
+        _read(_State(_Slot()))
+    assert exc.value.code == seam.CODE_UNREADABLE
+    assert "damaged record" in str(exc.value)
+
+
+def test_a_damaged_record_whose_seq_the_next_append_reused_refuses_the_read():
+    """The store numbers an append from the last record it can read, so the entry after a
+    damaged last record takes its seq and the seqs read back show no hole at all."""
+    own = (f"app:{APP}/recorded", f"app:{APP}")
+    _unit(entries=(own, own))
+    _damage_line(2)
+    _append_own({"n": 2})
+    assert [entry.seq for entry in _raw()] == [1, 2], "the append did not reuse the seq"
+    with pytest.raises(seam.ChatSlotLogError) as exc:
+        _read(_State(_Slot()))
+    assert exc.value.code == seam.CODE_UNREADABLE
+
+
+def test_a_cursor_across_a_cut_that_reused_its_seqs_starts_the_read_over():
+    """MUTATION-SENSITIVE: a resume's repair drops an orphan chunk group and numbers its
+    closers from the cut, so an entry appended afterwards can land at a seq the cursor
+    already walked, on a log that is the same file and as long as the cursor's mark."""
+    _unit(entries=((f"app:{APP}/recorded", f"app:{APP}"),))
+    handle = CrewLog.open(lg.KIND_SESSION, UNIT)
+    try:
+        handle.append("turn/started", {"turn": 1, "actor": "user", "depth": 0}, src="acp")
+        handle.append(
+            "tool/called",
+            {"turn": 1, "name": "fs_write", "call_id": "tc-1", "server": "", "kind": ""},
+            src="acp",
+        )
+        chunk = {"type": "message/chunk", "data": {"turn": 1, "delta": "aa"}, "ignorable": True}
+        handle.append_many([chunk, dict(chunk), dict(chunk)], src="acp")
+    finally:
+        handle.release_ownership()
+    state = _State(_Slot())
+    first = _read(state)
+    assert [e.seq for e in first.entries] == [1] and first.cursor.marks[0].seq == 6
+    repair = CrewLog.open(lg.KIND_SESSION, UNIT)
+    try:
+        assert repair.repair_interrupted_turn() == 2
+    finally:
+        repair.release_ownership()
+    _append_own({"n": 1})
+    assert max(entry.seq for entry in _raw()) == 6, "the new entry did not reuse a walked seq"
+    again = _read(state, since=first.cursor)
+    assert again.restarted is True
+    assert [(e.seq, e.data) for e in again.entries] == [(1, {"n": 0}), (6, {"n": 1})]
+
+
+def test_a_read_while_the_log_is_being_cut_is_refused(monkeypatch):
+    _unit(entries=((f"app:{APP}/recorded", f"app:{APP}"),))
+    counts = itertools.count()
+    monkeypatch.setattr(CrewLog, "cuts", lambda self: next(counts))
+    with pytest.raises(seam.ChatSlotLogError) as exc:
+        _read(_State(_Slot()))
+    assert exc.value.code == seam.CODE_UNREADABLE
+
+
+def test_a_cursor_with_no_cut_count_to_check_starts_the_read_over(monkeypatch):
+    _unit(entries=((f"app:{APP}/recorded", f"app:{APP}"),))
+    monkeypatch.setattr(CrewLog, "cuts", lambda self: None)
+    state = _State(_Slot())
+    first = _read(state)
+    again = _read(state, since=first.cursor)
+    assert again.restarted is True
+    assert [e.data for e in again.entries] == [{"n": 0}]
+
+
+def test_an_append_across_a_cut_is_not_claimed_as_landed(monkeypatch):
+    _unit()
+    counts = itertools.count()
+    monkeypatch.setattr(CrewLog, "cuts", lambda self: next(counts))
+    done = _append(_State(_Slot()), {"n": 1})
+    assert (done.landed, done.entry) == (False, None)
