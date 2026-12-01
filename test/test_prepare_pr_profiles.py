@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -23,6 +24,8 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = (
@@ -822,6 +825,84 @@ def test_profile_runs_website_tools_from_the_locked_install():
         assert (
             f"node_modules/{package}" in locked["packages"]
         ), f"the profile runs {package!r}, which website/package-lock.json does not lock"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="the gate is a POSIX shell command, run with bash",
+)
+def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_path):
+    """The bundle-size gate never builds from the stamp manifest an earlier build left.
+
+    In the floor, `npm --prefix website run build` runs first and leaves its auto
+    stamp manifest in `node_modules/.cache/kc-ui-auto/`. An analyze build that reads
+    that copy stamps a bundle CI's Bundle Size Gate never builds, and fails outright
+    once a stamped file changes after the earlier build. So the gate has to remove
+    the manifest, or write a fresh one, before its own build.
+
+    The fake `node` fails the analyze build on the manifest planted here and writes a
+    fresh one where the generator is asked to (`gen-ui-index.mjs --sites-out`). The
+    fake `npm` runs the `website/package.json` script it is asked for, because a real
+    `npm` would itself run under the fake `node`.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gates = [gate for gate in data["gates"] if "vite.js build --mode analyze" in gate]
+    assert len(gates) == 1, gates
+    website = tmp_path / "website"
+    manifest = website / "node_modules" / ".cache" / "kc-ui-auto" / "sites.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"build_digest": "left-by-an-earlier-build"}', encoding="utf-8")
+    npm_scripts = tmp_path / "npm-scripts"
+    npm_scripts.mkdir()
+    package = json.loads((REPO_ROOT / "website" / "package.json").read_text(encoding="utf-8"))
+    for name, command in package["scripts"].items():
+        (npm_scripts / name).write_text(command, encoding="utf-8")
+    calls = tmp_path / "node-calls.txt"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fakes = {
+        "node": (
+            f'printf "%s\\n" "$*" >> "{calls}"\n'
+            'case "$*" in\n'
+            '  *"vite.js build"*)\n'
+            "    if grep -qs left-by-an-earlier-build node_modules/.cache/kc-ui-auto/sites.json; then\n"
+            '      echo "the build read the stamp manifest an earlier build left" >&2\n'
+            "      exit 1\n"
+            "    fi ;;\n"
+            "  *gen-ui-index.mjs*)\n"
+            '    while [ "$#" -gt 0 ]; do\n'
+            '      [ "$1" = --sites-out ] && mkdir -p "$(dirname "$2")" && echo "{}" > "$2"\n'
+            "      shift\n"
+            "    done ;;\n"
+            "esac\n"
+        ),
+        "npm": (
+            f'[ "$1" = run ] && [ -f "{npm_scripts}/$2" ] || {{ echo "unexpected npm $*" >&2; exit 2; }}\n'
+            f'exec sh -c "$(cat "{npm_scripts}/$2")"\n'
+        ),
+    }
+    for name, body in fakes.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    options = {
+        "env": {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": FALLBACK_TIMEOUT_SECS,
+    }
+    analyze = ["./node_modules/vite/bin/vite.js", "build", "--mode", "analyze"]
+
+    control = subprocess.run([str(bin_dir / "node"), *analyze], cwd=website, **options)
+    assert control.returncode == 1, "the fake build must fail on the planted manifest"
+    calls.unlink()
+
+    result = subprocess.run(["bash", "-c", gates[0]], cwd=tmp_path, **options)
+
+    assert result.returncode == 0, result.stderr
+    called = calls.read_text(encoding="utf-8").splitlines()
+    assert "vite.js build --mode analyze" in called[-3], called
+    assert called[-2:] == ["scripts/check-bundle-size.mjs", "scripts/check-chunk-cycles.mjs"]
 
 
 def test_typecheck_script_actually_type_checks():
