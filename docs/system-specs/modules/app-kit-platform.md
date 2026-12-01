@@ -7609,7 +7609,7 @@ records which module owns which part, so a change lands in its owner.
 | `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` / `_deregister_agents` and `purge_uninstalled_agent_residue` |
 | `bridges_skills.py` | `_register_skills`, `_deregister_skills` and the startup `reconcile_app_skills` |
 | `bridges_crons.py` | The app cron manifest (`load_app_cron_defs`), the manifest digest and the resync of a changed job, `register_app_crons_with_service`, deregistration, and the execution-driven disarm and reconcile passes |
-| `bridges_mcp.py` | Registering an app's MCP servers: `resolve_stdio_command` and its interpreter and launch-target rules, the `kirocrew` host-CLI pin, the live backend port rewrite of a loopback url (its launch-target anchor is also what adoption's E10 asks of a pinned tree's stdio server), the unresolvable-command and secret-reference warnings, backendless deps provisioning, `_register_mcp_servers` / `_deregister_mcp_servers`, re-registration and scrub, and the legacy shared `mcp.json` scrub |
+| `bridges_mcp.py` | Registering an app's MCP servers: `resolve_stdio_command` and its interpreter and launch-target rules, the `kirocrew` host-CLI pin, `KIROCREW_APP_DATA_DIR` on every stdio server (level 25, `_with_app_data_dir_env`: the app's own `app_dir(<app>) / "data"`, replacing a manifest value of that name), the live backend port rewrite of a loopback url (its launch-target anchor is also what adoption's E10 asks of a pinned tree's stdio server), the unresolvable-command and secret-reference warnings, backendless deps provisioning, `_register_mcp_servers` / `_deregister_mcp_servers`, re-registration and scrub, and the legacy shared `mcp.json` scrub |
 | `bridges_register.py` | `register_app` / `deregister_app` with `RegistrationResult`, `refresh_app_agents` and `refresh_app_agents_if_enabled`, the manifest-upgrade prune, the per-app boot reconcile `reconcile_enabled_app_resources(app_name)`, and dropping the session resume pointers an app's conversations held (`discard_app_session_pointers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: sources, mcp_config, agents,
@@ -8557,8 +8557,20 @@ operation=BACKGROUND)`. Session acquisition is outside the budget; past it, or o
 the caller's cancellation, the provider is asked to cancel and the session is reset
 when it does not acknowledge, and the turn lease is always released, never the
 session. `run_oneshot(prompt, *, label)` is the tool-less pattern
-(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `has_session(key)` reads
-liveness. No method takes an app name, an approval policy or an admission class.
+(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
+on_behalf_of=request)` (level 25) is that call for a person's click: `_charge_for`
+refuses anything but an aiohttp `web.BaseRequest` with `TypeError` before a session is
+touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`
+(the person the request's published actor names, the bounded Unknown bucket when it
+names none) and the session opens with
+`start_priority=request_priority.owner_start_priority(request)`, FOREGROUND only for the
+dashboard owner's own request (an app token, an internal caller and an unauthenticated
+request stay BACKGROUND; [acp-client](acp-client.md) § Session-start gate lists it among
+the claimers). Both answers are read from the request by the dashboard's own rules, the
+admission class stays `BACKGROUND`, the ceiling is still asked about `kirocrew-lite` and
+every tool is still rejected; with no request nothing changes, and no other open names a
+priority (`test_no_session_open_names_a_start_priority_of_its_own`). `has_session(key)`
+reads liveness. No method takes an app name, an approval policy or an admission class.
 A key must be `<app>-<id>` with *id* 1 to 400 of `[A-Za-z0-9._-]`, checked before
 the session manager is touched, so an app cannot address a person's chat slot or a
 core session. The separator is a plain `-`, so app `x` can spell a key of app
@@ -8634,8 +8646,8 @@ decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
-`test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_approval.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
+`test/test_app_agent_turn_approval.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
@@ -8657,6 +8669,11 @@ external copy still reaches that pair by private name through its `_host`).
   result is dropped. An exception from `check` propagates after the lock is
   released. Because the disable path holds the lock around the app's
   `on_shutdown`, a call from that hook times out rather than deadlocking.
+- `host_exec_granted()` (level 25) is `apps.host_exec_grants.host_exec_granted(ctx.name)`:
+  the owner's enable as the sandbox-sealed marker under `host-exec-grants/` records it,
+  the source the pod gate, the app-token exchange and `ctx.refresh_agents` (§40) read,
+  never `installed.json`, which in-sandbox code can forge. Blocking (a stat), read-only;
+  a missing marker, an answer that is not a plain `True` and any error read `False`.
 
 Scope is identity, not a manifest grant: no member takes an app name, so the SDK
 reads only its own record and contends only on its own lock, and the lock itself
@@ -8671,7 +8688,7 @@ built-in for this, so no decoupling gate changes.
 
 Writers: `apps/lifecycle_sdk.py`, `apps/context.py`, `apps/app_sdk_level.py`,
 `website/src/app-sdk/sdkLevel.ts`. Tests: `test/test_app_lifecycle_sdk.py`,
-`test/test_app_sdk_level_mirror.py`. App authors: `docs/app-kit/api-reference.md`
+`test/test_app_context_host_reads.py`, `test/test_app_sdk_level_mirror.py`. App authors: `docs/app-kit/api-reference.md`
 "App lifecycle".
 
 ## 32c. App Kit seam level 9: an app reads and wakes the Bots the owner gave it
@@ -10854,6 +10871,8 @@ that wants one helper does not pay for the security stack.
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
+| In-process context (level 25) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
+| Settings (level 25) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -11035,6 +11054,45 @@ deadline is not a refusal, and its own marker checks write one if it ends refuse
 row is best effort, as the host's admission audit is. The answer is an `AgentRefresh`: the rewritten names, the declared count
 and a `refused` code. The pin tool counts all three members at level 22 through
 `_CONTEXT_SEAMS`.
+
+**Context reads and settings** (level 25). Five context members and three backend SDK
+names, none gated by a permission, each answering with the app's own data or a value
+the dashboard already shows every page. `ctx.data_home` is `config_dir()` at each
+access, the in-process spelling of the `KIROCREW_HOME` a spawned backend gets; it names
+the folder `ctx.data_dir` is under and grants nothing. `ctx.model_list(request)` and
+`ctx.agent_roster(request)` hand the aiohttp request the app's own route is answering,
+unchanged, to the dashboard's `GET /api/models` and `GET /api/agents/catalog` handlers,
+looked up at call time (`apps/host_lists_sdk.py`), and return their `web.Response` as
+is, a coded 503 for a signed-out or cold harness included; anything but a
+`web.BaseRequest` is `TypeError` before a handler runs. The former built-ins answered
+their own `/models` and `/agents` routes exactly so, by private name. No model id is
+named: the list is the one the model selection path builds
+([model-selection](../common/model-selection.md)), and the handlers' own rules hold for
+the request (the agent catalog's `deny_app_slot_access` for an app token that names a
+slot, the file path gate on a `project_path`). `is_model_picker_id` is the picker's own
+id grammar, a shape check for an id a person picked from that list.
+`ctx.entry_point_admission(ep)` (`apps/entry_point_admission_sdk.py`) is the fleet's
+plugin admission answer for a package that plugs into an entry-point group of the app's
+own, the decision `platform.discovery` makes for a platform plugin: read-only (it never
+calls `seed_default_policy`, the first run's job, and never loads `ep`), fail-closed (the
+restrictive policy `load_admission_policy` returns for a missing or unreadable file, an
+evaluation that raises, an `allowed` that is not a plain `True` and an allowed row that
+cannot be written are not admitted; so is the gateway's own `PLUGIN_GROUP`, admitted at
+boot), and audited: one `<app>.entry_point_admission` row per answer, the allowed one
+through `record_or_raise`, a denial best effort with the reason. Anything but an
+`importlib.metadata.EntryPoint` is `TypeError` before anything is read.
+`ctx.lifecycle.host_exec_granted()` is §32b's. `ui_language` is the resolver the
+gateway's own session context uses over the operator's `dashboard.language`, `""` (not
+known, never English) on a raise, and `normalize_ui_language_tag` the one gate a
+request's language hint passes, so no app carries a copy of the shipped-catalog list.
+Registration also names `KIROCREW_APP_DATA_DIR` on every stdio MCP server the app
+declares (`bridges_mcp._with_app_data_dir_env`, §28's `bridges_mcp.py` row): the app's
+own `app_dir(<app>) / "data"`, replacing a manifest value of that name, so a server
+with no context finds its data directory without a private lookup. The pin tool counts
+the four new context attributes at level 25 through `_CONTEXT_SEAMS`; the
+`run_oneshot` keyword and the `ctx.lifecycle` method are not counted, as no member of a
+level-2 seam is, so a row whose tree uses one names the level itself
+(`--min-sdk-level`).
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11314,7 +11372,10 @@ a fifth batch: `mkdirs_owner_only`, `owner_only_opener_for`, `prepare_owner_only
 `effective_sandbox_mode`, `publish_denied_reason`, `gitlab_hosts`,
 `gitlab_ambient_token_allowed`, `contains_credential_finding`, `sanitize_json_values`,
 `JobError`, `UnknownJobKind` and `SpawnError`, plus the context members `ctx.skills_dir`,
-`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). A host from level 7
+`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). Level 25 is a
+sixth batch: `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, plus
+the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
+`ctx.entry_point_admission` (`_CONTEXT_SEAMS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11326,7 +11387,9 @@ to the app-owned chat slot seam of ruling item 4),
 `link_unfurl.pinned_connector` and `PinnedResolver`, the downloader's own staging and
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
-`config.loader.config_dir` and `KiroCrewConfig`, `platform.boot_platform`,
+`KiroCrewConfig` beyond the UI language (`ui_language`, level 25) and `config_dir` beyond
+the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
+level 25), `platform.boot_platform`,
 and the domain modules
 (`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron`,
 `notifications.bus`). `platform.boot_platform` was vetted for level 17 and left out: it
@@ -11409,10 +11472,13 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
-`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
+`ctx.entry_point_admission`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
+(`host_exec_granted`), `apps/bridges_mcp.py` (`_with_app_data_dir_env`),
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
@@ -11426,7 +11492,9 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
-`test/test_app_context_refresh_agents.py`, `test/test_audit_sdk.py` and
+`test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
+`test/test_app_context_entry_point_admission.py`,
+`test/test_app_bridges_stdio_data_dir_env.py`, `test/test_audit_sdk.py` and
 `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 

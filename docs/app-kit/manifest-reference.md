@@ -243,6 +243,16 @@ session":
 The server's `command`, `args` and `env` are exactly what it would have started
 with without the label.
 
+### Your stdio server's data directory (`KIROCREW_APP_DATA_DIR`)
+
+From App Kit seam level 25 every stdio server your app declares starts with
+`KIROCREW_APP_DATA_DIR` naming your app's own data directory (the folder your hooks see
+as `ctx.data_dir`, `<data home>/apps/<your app>/data`), as a spawned backend finds the
+data home in `KIROCREW_HOME`. The Gateway sets it when it registers the server and
+replaces a value your manifest gives the same name, so it always names your own folder.
+It names a path and grants nothing: what your server may read or write there is
+unchanged. On an older host the variable is absent, so fall back to your own lookup.
+
 ### `agentTools` — MCP tools your app serves
 
 An app can give agents tools of its own without shipping an MCP server: declare them

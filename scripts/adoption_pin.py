@@ -97,6 +97,10 @@ _CONTEXT_SEAMS = {
     "skills_dir": 22,
     "is_restricted_session": 22,
     "refresh_agents": 22,
+    "data_home": 25,
+    "model_list": 25,
+    "agent_roster": 25,
+    "entry_point_admission": 25,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

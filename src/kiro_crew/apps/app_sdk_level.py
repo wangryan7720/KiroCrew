@@ -115,6 +115,17 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds the reads and the one-shot the remaining former built-ins took by private
+name: ``on_behalf_of`` on ``ctx.turns.run_oneshot``, which charges the one-shot to the
+person whose request it answers and starts its session at the priority the dashboard
+gives that request; ``ctx.lifecycle.host_exec_granted``, the owner's enable read from the
+sandbox-sealed marker; ``ctx.data_home``; ``ctx.model_list`` and ``ctx.agent_roster``,
+the dashboard's own model list and agent roster answered for the app's route;
+``ctx.entry_point_admission``, the fleet's read-only, fail-closed plugin admission answer
+for a package in the app's own entry-point group; the backend SDK's ``ui_language``,
+``normalize_ui_language_tag`` and ``is_model_picker_id``; and ``KIROCREW_APP_DATA_DIR``
+on the app's own stdio MCP servers, naming its data directory.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25
