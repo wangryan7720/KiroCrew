@@ -115,6 +115,14 @@ holds and creates none; ``set_model`` switches the model between turns through t
 deferred session reset; ``revoke_trust`` only removes the slot's trust;
 ``set_close_hooks`` and ``clear_close_hooks`` register the slot-close pair under the
 app's own name; and ``nudge_stop_reasons`` names the gateway's AutoNudge stop reasons.
+
+Level 25 adds the long-lived sandboxed child: ``ctx.start_sandboxed_child`` in-process
+and the backend SDK's ``start_sandboxed_child``, ``SandboxedChild`` and
+``SandboxedChildRefused`` in a spawned backend, granted by
+``permissions.sandboxedChildren`` (shown at install, read with the owner's enable on
+every start). The child runs in the ``standard`` or ``strict`` sandbox under the host's
+fixed resource ceiling; the handle reads its redacted output in bounded lines, and its
+stop ends only the child's own process tree. It has no pid, no signal and no port.
 """
 
-APP_SDK_LEVEL = 24
+APP_SDK_LEVEL = 25

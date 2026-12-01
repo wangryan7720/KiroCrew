@@ -5,7 +5,8 @@ check, the file path gate, a no-follow read, outbound and local-path redaction, 
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
-a lock-file open, the trusted location of a host tool, the argv for a Python child, the
+a lock-file open, a long-lived sandboxed child it can read and stop, the trusted
+location of a host tool, the argv for a Python child, the
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
@@ -53,6 +54,11 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
+    from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
+        SandboxedChild,
+        SandboxedChildRefused,
+        start_sandboxed_child,
+    )
     from kiro_crew.apps.backend_sdk.content import (  # noqa: F401
         CREDENTIAL_PLACEHOLDER,
         contains_credential_finding,
@@ -177,6 +183,9 @@ BACKEND_SDK_LEVEL = 7
 #: Public name -> the submodule that binds it.
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
+    "SandboxedChild": "children",
+    "SandboxedChildRefused": "children",
+    "start_sandboxed_child": "children",
     "CREDENTIAL_PLACEHOLDER": "content",
     "contains_credential_finding": "content",
     "contains_exfiltration_url": "content",
@@ -332,6 +341,9 @@ _EXPORT_LEVELS: dict[str, int] = {
     "UnknownJobKind": 22,
     "checkout_filter_reason": 22,
     "gitlab_ambient_token_allowed": 22,
+    "SandboxedChild": 25,
+    "SandboxedChildRefused": 25,
+    "start_sandboxed_child": 25,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

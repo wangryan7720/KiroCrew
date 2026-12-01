@@ -1106,6 +1106,7 @@ async def on_gateway_shutdown() -> None:
         # a single cancel request), instead of force-exiting with every one of
         # them orphaned — the exact defect this function exists to fix.
         await _stop_spawned_backends()
+        await _stop_sandboxed_children()
 
     # Shutdown hooks have run (they needed the cached on_shutdown callables while
     # the cache was still valid) and backends are stopped. Drop the whole shutdown
@@ -1113,6 +1114,21 @@ async def on_gateway_shutdown() -> None:
     # without this a callable captured this generation would survive into an
     # in-process gateway restart and be selected to stop a NEWLY loaded worker.
     clear_all_shutdown_callables()
+
+
+async def _stop_sandboxed_children() -> None:
+    """Stop every long-lived sandboxed child an in-process app started here.
+
+    Their trees would end with this process anyway (``apps/backend_sdk/children.py``:
+    the supervisor's control pipe on Linux, the Job's last handle on Windows), but a
+    stop ends them through their own SIGTERM grace first. Never raises: shutdown goes on.
+    """
+    try:
+        from kiro_crew.apps.sandboxed_child_host import stop_all_children
+
+        await stop_all_children()
+    except Exception:  # noqa: BLE001 - shutdown must still finish
+        logger.warning("stopping sandboxed children at shutdown failed", exc_info=True)
 
 
 async def _stop_spawned_backends() -> None:

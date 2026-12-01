@@ -726,6 +726,11 @@ class Permissions:
     #: chat runner, its queue, stop, archive and AutoNudge loops on those slots.
     #: Shown at the trust prompt.
     chatSlots: bool = False  # noqa: N815
+    #: May start long-lived sandboxed children of its own through
+    #: ``ctx.start_sandboxed_child`` / ``backend_sdk.start_sandboxed_child``
+    #: (``apps/backend_sdk/children.py``): bounded, redacted output and a stop that
+    #: ends only that child's tree. Read on every start; shown at the trust prompt.
+    sandboxedChildren: bool = False  # noqa: N815
     #: Keeps the chats this app creates under its own id as their mode out of the
     #: session lists (``apps/hidden_sessions.py``). Shown on the app's detail page.
     #: Hides a list row only: approvals and questions still reach the owner.
@@ -822,6 +827,8 @@ class Permissions:
             d["agentTurns"] = True
         if self.chatSlots:
             d["chatSlots"] = True
+        if self.sandboxedChildren:
+            d["sandboxedChildren"] = True
         if self.hiddenSessions:
             d["hiddenSessions"] = True
         if self.chatLaunch is not None:
@@ -917,6 +924,7 @@ class Permissions:
             proposeCrewmate=data.get("proposeCrewmate") is True,  # noqa: N815
             agentTurns=data.get("agentTurns") is True,  # noqa: N815
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
+            sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
             chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
